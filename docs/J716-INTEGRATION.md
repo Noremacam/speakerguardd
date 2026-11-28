@@ -36,12 +36,12 @@ bundle.
 
 ## What has been checked on the hardware
 
-These results come from one J716c (16-inch M5 Max) running kernels built off
-`aurora-silicon/linux` `main` (`d420ae2bd61a`) with the `t8152_aop_audio`
-`SenseRing` fix (`c3feb10d6265`), T6050 PMP (loader hand-off via `aura`
-`2aa4d909`), AOP audio, jack codec, six SN012776 amps, and v2-only
-`apple,j716-macaudio` (`df9f3c9377f6`, trial kernel `7.3.0-ewb298+`, plus
-earlier GPU-coexistence checks on `7.3.0-ewb293+`):
+These results come from one J716c (16-inch M5 Max) running Linux 7.3.0 kernels
+built off `aurora-silicon/linux` `main` (`d420ae2bd61a`) with the
+`t8152_aop_audio` `SenseRing` fix (`c3feb10d6265`), T6050 PMP (loader hand-off
+via `aura` `2aa4d909`), AOP audio, jack codec, six SN012776 amps, and v2-only
+`apple,j716-macaudio` (`df9f3c9377f6`), plus earlier GPU-coexistence and
+`s2idle` checks on a pre-`SenseRing` build of the same J716c speaker/PMP stack:
 
 - `aurora-speaker-upgrade` collected and compiled this machine's `AID41`
   (`speaker_id=0`) tuning bundle with unit-bound calibration active (SPP3,
@@ -50,20 +50,23 @@ earlier GPU-coexistence checks on `7.3.0-ewb293+`):
 - `speakerguardd-selfcheck` derived wiring `cbba18ec53f0a442` (`method=derived`)
   and passed both the regmap slot check and the silent 12-channel V/I sense
   switch test across all six SN012776 amplifiers.
-- `speakerguardd-selfcheck verify` passed all four checks on `7.3.0-ewb298+`
-  (v2-only `apple,j716-macaudio` + `SenseRing`):
+- `speakerguardd-selfcheck verify` passed all four checks on Linux 7.3.0
+  (`main` `d420ae2bd61a` + `SenseRing` `c3feb10d6265` + `df9f3c9377f6`;
+  v2-only `apple,j716-macaudio` + `SenseRing`):
   - `kernel`: `AppleJ716: v2 interface only`
-  - `hardware`: `j716c 7.3.0-ewb298+ wiring cbba18ec53f0a442 (derived)`
+  - `hardware`: `j716c` (`d420ae2bd61a` + `c3feb10d6265` + `df9f3c9377f6`) `wiring cbba18ec53f0a442 (derived)`
   - `voicing`: `cec53151459a (AID41)` within +0.051 / -0.048 dB of reference
     (sliders 0.7 / 0.46 / 0.25 within +0.137 / -0.031 dB)
   - `graph`: `512-frame quantum locked; 5 silent pilot starts, no xrun on
     sgv2.sense.j716, sgv2.speaker.j716`
-- 12-channel V/I sense slot-alignment stress probe on `7.3.0-ewb298+`: 10/10
+- 12-channel V/I sense slot-alignment stress probe (`main` `d420ae2bd61a` +
+  `SenseRing` `c3feb10d6265` + `df9f3c9377f6`): 10/10
   consecutive L and R 200 Hz bursts — across fresh starts, two 13 s idle
   `pwrd -> pw0 -> pwrd` cycles, and a mid-burst `kill -9` supervisor restart —
   stayed locked with zero channel shift (`sense_delay = 1600`, `health = 0x0`,
   `0,0,0` faults across all six amps, zero cross-channel leakage).
-- Full `AID41` protected playback ladder on `7.3.0-ewb298+` (`0.3 / 0.6 / 1.0`
+- Full `AID41` protected playback ladder (`main` `d420ae2bd61a` +
+  `SenseRing` `c3feb10d6265` + `df9f3c9377f6`; `0.3 / 0.6 / 1.0`
   for `60 / 60 / 300 s`, `-6 dBFS` pink noise, 3-ch `AppleJ716HPAI` mic capture,
   `kill -9` at +150 s of the 1.0 hold):
   - `39,762` telemetry records, `lost = 0`, `health_or = 0x0`,
@@ -89,7 +92,7 @@ earlier GPU-coexistence checks on `7.3.0-ewb293+`):
   `Operation not permitted`, and raw playback to `hw:AppleJ716,1` fails
   immediately (`Input/output error`, incrementing `speaker_starts_refused`)
   without reverting to legacy unlock.
-- System sleep (`s2idle`, ~6 min, `7.3.0-ewb293+`): `speakerguardd-v2-sleep.service`
+- System sleep (`s2idle`, ~6 min, pre-`SenseRing` J716c speaker/PMP build with `aura` `2aa4d909`): `speakerguardd-v2-sleep.service`
   unlinked the amps, closed the PCMs, and stopped the supervisor before freeze;
   after resume it cleared the hold, restarted the supervisor with saved thermal
   state, and post-resume stereo playback (440 Hz L / 660 Hz R, slider 0.45)
