@@ -340,11 +340,37 @@ pub fn prepare_graph(text: &str) -> (String, Vec<NamedLink>) {
             Some("graphName") if toks.len() == 2 && !toks[1].starts_with('"') => {
                 out.push_str(&format!("graphName \"{}\"", toks[1]));
             }
+            // Older graphs carry `set NAME VALUE...` settings: kept as a comment.
+            Some("set") => {
+                out.push_str("; ");
+                out.push_str(line);
+            }
+            // Older graphs quote node names: unquote plain identifiers.
+            Some("box" | "in" | "out" | "wire") if body.contains('"') => out.push_str(&unquote_names(line)),
             _ => out.push_str(line),
         }
         out.push('\n');
     }
     (out, links)
+}
+
+/// Replaces `"name"` with `name` where the name is a plain identifier.
+fn unquote_names(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('"') {
+        let Some(len) = rest[open + 1..].find('"') else { break };
+        let name = &rest[open + 1..open + 1 + len];
+        out.push_str(&rest[..open]);
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            out.push_str(name);
+        } else {
+            out.push_str(&rest[open..open + len + 2]);
+        }
+        rest = &rest[open + len + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Chooses the default microphone chain from the DSP database.
