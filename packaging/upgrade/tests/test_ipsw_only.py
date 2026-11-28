@@ -42,7 +42,7 @@ class Pin(unittest.TestCase):
         release, images = ipsw.pin(paths=[str(pathlib.Path(__file__).resolve().parents[1]
                                               / "share" / "restore-images.json")])
         self.assertEqual(release, "27.2")
-        self.assertEqual([b for b, _ in images], ["26B123", "26B131", "26B8125"])
+        self.assertEqual([b for b, _ in images], ["26B123", "26B131", "26B7124", "26B8125"])
         self.assertTrue(all(u.startswith("https://updates.cdn-apple.com/") for _, u in images))
 
     def test_malformed_or_missing_pin_refuses(self):
@@ -161,8 +161,10 @@ class OfflineAtBoot(unittest.TestCase):
                                       scratch=os.path.join(d, "scratch"), ipsw=None, no_switch=False)
             with mock.patch.object(up.collect, "Identity", return_value=ident), \
                     mock.patch.object(up, "interface_mode", return_value=("v2-only", "card")), \
+                    mock.patch.object(up, "card_identity", return_value="card"), \
                     mock.patch.object(up, "playback_proof", return_value=True), \
                     mock.patch.object(up, "speaker_id_source", return_value=(None, False, "none")), \
+                    mock.patch.object(up, "NET_WAIT_S", 0), \
                     mock.patch.object(up.Store, "ensure", lambda self: os.makedirs(self.root, exist_ok=True)), \
                     mock.patch.object(up, "say"):
                 try:
