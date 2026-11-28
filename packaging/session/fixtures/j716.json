@@ -129,6 +129,20 @@
    }
   ]
  },
+ "mic": {
+  "node": "soc@200000000/aop@290c00000/audio",
+  "compatible": [
+   "apple,t6050-aop-audio"
+  ],
+  "dma_names": [
+   "cout",
+   "cin",
+   "spkr",
+   "sense",
+   "hpai"
+  ],
+  "chassis": "J716"
+ },
  "tuning": {
   "tuning": {
    "aid": "-",
