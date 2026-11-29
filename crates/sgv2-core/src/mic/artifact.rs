@@ -303,7 +303,9 @@ fn put_stages(o: &mut Vec<u8>, stages: &[Stage]) {
                 put_u32(o, s.mics as u32);
                 put_u32(o, s.hop as u32);
                 put_u32(o, s.bypass as u32);
-                put_u32(o, s.order as u32);
+                // Reserved: held the suppressor's AR order, which the stage no
+                // longer uses. Kept so blobs already installed still load.
+                put_u32(o, 0);
                 for v in [s.signal_ms, s.gain_ms, s.output_db, s.floor_db, s.multiplier] {
                     put_f64(o, v);
                 }
@@ -336,7 +338,8 @@ fn get_stages(r: &mut Reader<'_>, fs: f64) -> Result<Vec<Stage>> {
                 let mics = r.count(MAX_MICS)?;
                 let hop = r.count(super::MAX_HOP)?;
                 let bypass = r.bool()?;
-                let order = r.count(super::sens::MAX_ORDER)?;
+                // Reserved (was the AR order; any value is ignored).
+                r.u32()?;
                 let (signal_ms, gain_ms, output_db, floor_db, multiplier) =
                     (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
                 let artifact = r.bool()?;
@@ -351,7 +354,6 @@ fn get_stages(r: &mut Reader<'_>, fs: f64) -> Result<Vec<Stage>> {
                     mics,
                     hop,
                     bypass,
-                    order,
                     signal_ms,
                     gain_ms,
                     output_db,

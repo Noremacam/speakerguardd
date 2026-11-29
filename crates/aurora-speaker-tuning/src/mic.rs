@@ -79,9 +79,6 @@ pub const PROP_SENS_FILE: u32 = 1000;
 /// cover: the unit's default (its parameter information's default, also its
 /// maximum); any other refuses.
 pub const SENS_MODE: f64 = 6.0;
-/// The suppressor's autoregressive order. TODO(SPEC): fitted to black-box
-/// renders (the summary names the estimator, not its order).
-pub const SENS_ORDER: usize = 48;
 /// A nested graph box's graph, property strip and AU strip properties.
 pub const PROP_GRAPH: u32 = u32::from_be_bytes(*b"dspg");
 pub const PROP_PROPSTRIP: u32 = u32::from_be_bytes(*b"pstp");
@@ -107,8 +104,6 @@ pub struct Options {
     /// no blob is ever written with it; the offline harness uses it to
     /// measure what an uncarried slot type does.
     pub dev_drop_tone_types: u64,
-    /// The suppressor's autoregressive order (default [`SENS_ORDER`]).
-    pub sens_order: usize,
     /// Development analysis only: replace the DC blocker's ramp time, ms
     /// (adds a refusal: never a blob).
     pub dev_dccb_ramp_ms: Option<f64>,
@@ -123,7 +118,6 @@ impl Default for Options {
             frame_phase: 0,
             beam_eq: false,
             dev_drop_tone_types: 0,
-            sens_order: SENS_ORDER,
             dev_dccb_ramp_ms: None,
         }
     }
@@ -1007,7 +1001,7 @@ fn need_param(e: &Effect, id: u32, what: &str) -> Result<f64> {
 /// The suppressor of a strip effect (global scope: black-box renders
 /// follow the global scope, not the per-element one) and its noise profile
 /// file, for `mics` microphones in blocks of `hop` at `fs`.
-pub fn sens(e: &Effect, file: &Dict, mics: usize, hop: usize, fs: u32, order: usize) -> Result<mic::sens::Sens> {
+pub fn sens(e: &Effect, file: &Dict, mics: usize, hop: usize, fs: u32) -> Result<mic::sens::Sens> {
     let w = "suppressor";
     let get = |id| need_param(e, id, w);
     if get(1)? != SENS_MODE {
@@ -1049,7 +1043,6 @@ pub fn sens(e: &Effect, file: &Dict, mics: usize, hop: usize, fs: u32, order: us
         mics,
         hop,
         bypass: get(0)? != 0.0,
-        order,
         signal_ms: get(3)?,
         gain_ms: get(4)?,
         output_db: get(5)?,
@@ -2091,7 +2084,7 @@ pub fn compile(b: &Bundle, opts: &Options, diags: &mut Diagnostics) -> Result<Co
                         })? as usize;
                     let p = box_path(b, props.as_ref(), &nx, PROP_SENS_FILE)?
                         .ok_or_else(|| bad(format!("{nx}: the property strip names no noise profile")))?;
-                    sens(e, &plist_dict(b, &p)?, in_w, hop, fs, opts.sens_order)
+                    sens(e, &plist_dict(b, &p)?, in_w, hop, fs)
                 })();
                 match res {
                     Ok(sp) => {
@@ -2112,16 +2105,16 @@ pub fn compile(b: &Bundle, opts: &Options, diags: &mut Diagnostics) -> Result<Co
                             ""
                         };
                         let detail = format!(
-                            "noise-floor suppressor, {} microphones, block {}, Burg order {}{}{placed}",
+                            "noise-floor suppressor, {} microphones, block {}, periodogram over {} bins{}{placed}",
                             sp.mics,
                             sp.hop,
-                            sp.order,
+                            sp.min_len,
                             if sp.bypass { ", bypass (a block of delay)" } else { "" }
                         );
                         stages.push(Stage::Sens(sp));
                         r.stage(&nx, &kind, dom, Status::Approximate, detail);
-                        r.todo("sens artifact step: boxcar lengths, edges, mask slope fitted to black-box renders");
-                        r.todo("sens Burg order fitted");
+                        r.todo("sens artifact step: box lengths, placement, threshold switch, mask slope fitted to black-box renders");
+                        r.todo("sens PSD estimator (periodogram, box over the minimum length) fitted; held tones about 0.4 dB loud");
                         r.todo("sens gain/signal smoother start-up state (gain 1, PSD 0 after reset)");
                     }
                     Err(err) => {
@@ -2205,7 +2198,7 @@ pub fn compile(b: &Bundle, opts: &Options, diags: &mut Diagnostics) -> Result<Co
 
 /// The suppressor of the bundle's default microphone chain alone (its
 /// first `aufx/sens` box), for offline analysis of that stage.
-pub fn stage_sens(b: &Bundle, opts: &Options, diags: &mut Diagnostics) -> Result<mic::sens::Sens> {
+pub fn stage_sens(b: &Bundle, diags: &mut Diagnostics) -> Result<mic::sens::Sens> {
     let sel = select(b, diags)?;
     let (gtext, _) = prepare_graph(graph_text(b, &sel.graph)?);
     let g = dspg::parse(&gtext, &sel.substitutions, &sel.graph)?;
@@ -2230,7 +2223,7 @@ pub fn stage_sens(b: &Bundle, opts: &Options, diags: &mut Diagnostics) -> Result
         .ok_or_else(|| bad("the suppressor's input is not blocked"))? as usize;
     let e = strip.effect(&bx.name).ok_or_else(|| bad("no suppressor preset"))?;
     let p = box_path(b, props.as_ref(), &bx.name, PROP_SENS_FILE)?.ok_or_else(|| bad("no suppressor profile"))?;
-    sens(e, &plist_dict(b, &p)?, wire_ch(&g, w)?, hop, fs, opts.sens_order)
+    sens(e, &plist_dict(b, &p)?, wire_ch(&g, w)?, hop, fs)
 }
 
 /// The binding of a microphone blob, checked as the speaker blob's is.
