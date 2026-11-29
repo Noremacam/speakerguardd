@@ -856,6 +856,69 @@ wireParam (Scale 0 output 0) (Up 0) true
     assert!((y[2][63] / y[0][63] - 10f32.powf(-12.0 / 20.0)).abs() < 1e-4);
 }
 
+/// The synthetic graph in the older dialect: `set` settings, quoted node
+/// names and parenthesised endpoints.
+fn older_dialect(g: &str) -> String {
+    let names: Vec<String> = g
+        .lines()
+        .filter_map(|l| {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            matches!(t.first(), Some(&("box" | "in" | "out"))).then(|| t[1].to_string())
+        })
+        .collect();
+    let mut out = String::new();
+    for line in g.lines() {
+        let kw = line.split_whitespace().next().unwrap_or("");
+        if matches!(kw, "box" | "in" | "out" | "wire") {
+            let toks: Vec<String> = line
+                .split_whitespace()
+                .map(|t| {
+                    let core = t.trim_matches(|c| c == '(' || c == ')');
+                    if names.iter().any(|n| n == core) && t != kw {
+                        t.replace(core, &format!("\"{core}\""))
+                    } else {
+                        t.to_string()
+                    }
+                })
+                .collect();
+            out.push_str(&toks.join(" "));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+        if kw == "graphName" {
+            out.push_str("set sliceDuration 1024 48000\nset performADryRun 0\n");
+        }
+    }
+    out
+}
+
+#[test]
+fn an_older_dialect_graph_compiles_to_the_same_engine() {
+    let base = Fixture::new();
+    let mut old = Fixture::new();
+    old.graph = older_dialect(&base.graph);
+    assert!(old.graph.contains("box \"Beam\" (aufx bmfd appl) 2 4"), "{}", old.graph);
+    assert!(old.graph.contains("wire (\"Beam\" 0) \"Ns\""), "{}", old.graph);
+    let a = mic::compile(&base.tree("mic-dialect-new"), &mic::Options::default(), &mut Diagnostics::default()).unwrap();
+    let b = mic::compile(&old.tree("mic-dialect-old"), &mic::Options::default(), &mut Diagnostics::default()).unwrap();
+    assert!(!b.refused(), "{:?}", b.report.refusals);
+    assert_eq!(b.params.unwrap(), a.params.unwrap());
+}
+
+#[test]
+fn older_dialect_settings_are_comments_and_only_identifiers_are_unquoted() {
+    let text = "graphName old\nset sliceDuration 1024 48000\nin \"in\"\nout \"out\"\nbox \"N\" (aufx dspg appl) 1 1\nbox \"odd name\" gain 1 1\nwire ( \"in\" 0 ) ( \"N\" 0 ) ( 48000 1 1 )\n";
+    let (prepared, _) = mic::prepare_graph(text);
+    let lines: Vec<&str> = prepared.lines().collect();
+    assert_eq!(lines.len(), 7, "line numbers hold");
+    assert_eq!(lines[1], "; set sliceDuration 1024 48000");
+    assert_eq!(lines[2], "in in");
+    assert_eq!(lines[4], "box N (aufx dspg appl) 1 1");
+    assert_eq!(lines[5], "box \"odd name\" gain 1 1");
+    assert_eq!(lines[6], "wire ( in 0 ) ( N 0 ) ( 48000 1 1 )");
+}
+
 #[test]
 fn named_parameter_links_and_unquoted_names_are_prepared_for_the_reader() {
     let text = "graphName plain\nin in\nout out\nbox N (aufx dspg appl) 1 1\nwire in N (48000 1)\nwire N out (48000 1)\nparam gmco 0 in\nwireGraphParam gmco (N gmco) ; by name\n";
