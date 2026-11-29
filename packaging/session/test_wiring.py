@@ -1801,6 +1801,17 @@ class SenseOpen(unittest.TestCase):
                     st.start(3)
                 lease.assert_not_called()
 
+        # Some kernels print the rate field as 0 and the applied rate only as
+        # NUM/DEN (J413, 7.3.0-aurora: "rate: 0 (48000/1)"): that is accepted,
+        # another rate in either form is not.
+        self.assertTrue(sgsc._rate_is("0 (48000/1)", 48000))
+        self.assertTrue(sgsc._rate_is("48000 (48000/1)", 48000))
+        self.assertTrue(sgsc._rate_is("48000", 48000))
+        self.assertTrue(sgsc._rate_is("0 (96000/2)", 48000))
+        for bad in ("0 (44100/1)", "44100 (44100/1)", "0", "0 (48000/0)", "", "48000 (x/1)"):
+            with self.subTest(rate=bad):
+                self.assertFalse(sgsc._rate_is(bad, 48000))
+
         # The applied size need not equal the requested period or the graph
         # quantum: a valid 2730-frame capture can proceed to the silent grant.
         with mock.patch("builtins.open", mock.mock_open(read_data=good)) as proc, \
