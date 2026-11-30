@@ -460,15 +460,28 @@ fn neo_fixture(freq_sens: bool, trackpad: bool, unit_bypassed: bool) -> Fixture 
     f
 }
 
+/// The compiled parameters of `f`, which must compile whole.
+fn neo_params(f: &Fixture, name: &str) -> sgv2_core::mic::Params {
+    let c = mic::compile(&f.tree(name), &mic::Options::default(), &mut Diagnostics::default()).unwrap();
+    assert!(!c.refused(), "{name}: {:?}", c.report.refusals);
+    let p = c.params.unwrap();
+    assert_eq!(p.latency(), c.report.latency_frames);
+    p
+}
+
+/// `p` with every suppressor moved onto the analysis spectra.
+fn freq_placed(mut p: sgv2_core::mic::Params) -> sgv2_core::mic::Params {
+    for st in &mut p.pre {
+        if let Stage::Sens(s) = st {
+            *st = Stage::SensFreq(s.clone());
+        }
+    }
+    p
+}
+
 #[test]
-fn a_frequency_placed_suppressor_with_a_bypassed_trackpad_block_is_the_time_domain_chain() {
-    let base = mic::compile(
-        &neo_fixture(false, false, true).tree("mic-neo-base"),
-        &mic::Options::default(),
-        &mut Diagnostics::default(),
-    )
-    .unwrap();
-    assert!(!base.refused(), "{:?}", base.report.refusals);
+fn a_frequency_placed_suppressor_with_a_bypassed_trackpad_block_runs_on_the_spectra_then_a_delay() {
+    let base = neo_params(&neo_fixture(false, false, true), "mic-neo-base");
     let c = mic::compile(
         &neo_fixture(true, true, true).tree("mic-neo"),
         &mic::Options::default(),
@@ -480,30 +493,29 @@ fn a_frequency_placed_suppressor_with_a_bypassed_trackpad_block_is_the_time_doma
     for n in ["Tp", "Td", "Tn", "Ta", "Tm"] {
         assert!(st.contains(&(n, &Status::Exact)), "{st:?}");
     }
-    // the suppressor's extra block is the trackpad block's delay: the same
-    // engine as the time-domain graph without the block
-    assert_eq!(c.params.unwrap(), base.params.unwrap());
+    // the time-domain graph's stages with the suppressor on the spectra and
+    // the trackpad block's delay after the synthesis: the same latency as
+    // the time-domain graph without the block (the unit's timing)
+    let mut want = freq_placed(base.clone());
+    want.post.insert(0, Stage::Delay { frames: 480 });
+    let p = c.params.unwrap();
+    assert_eq!(p, want);
+    assert_eq!(p.latency(), base.latency());
 }
 
 #[test]
-fn a_trackpad_block_without_a_frequency_placed_suppressor_refuses() {
-    let c = mic::compile(
-        &neo_fixture(false, true, true).tree("mic-neo-tp-alone"),
-        &mic::Options::default(),
-        &mut Diagnostics::default(),
-    )
-    .unwrap();
-    assert!(c.refused() && c.report.refusals.iter().any(|r| r.contains("trackpad block")), "{:?}", c.report.refusals);
+fn a_trackpad_block_alone_is_one_block_of_delay() {
+    let base = neo_params(&neo_fixture(false, false, true), "mic-neo-tp-alone-base");
+    let p = neo_params(&neo_fixture(false, true, true), "mic-neo-tp-alone");
+    let mut want = base.clone();
+    want.post.insert(0, Stage::Delay { frames: 480 });
+    assert_eq!(p, want);
+    assert_eq!(p.latency(), base.latency() + 480);
 }
 
 #[test]
-fn a_frequency_placed_suppressor_without_a_trackpad_block_is_one_block_later() {
-    let base = mic::compile(
-        &neo_fixture(false, false, true).tree("mic-neo-sens-alone-base"),
-        &mic::Options::default(),
-        &mut Diagnostics::default(),
-    )
-    .unwrap();
+fn a_frequency_placed_suppressor_without_a_trackpad_block_adds_no_latency() {
+    let base = neo_params(&neo_fixture(false, false, true), "mic-neo-sens-alone-base");
     let c = mic::compile(
         &neo_fixture(true, false, true).tree("mic-neo-sens-alone"),
         &mic::Options::default(),
@@ -511,11 +523,10 @@ fn a_frequency_placed_suppressor_without_a_trackpad_block_is_one_block_later() {
     )
     .unwrap();
     assert!(!c.refused(), "{:?}", c.report.refusals);
-    // the time-domain chain, and the report says it is one block later than the unit
-    assert!(c.report.notes.iter().any(|n| n.contains("one block later")), "{:?}", c.report.notes);
-    assert_eq!(c.params.unwrap(), base.params.unwrap());
-    // the extra block is in the serialized latency: one block more than the
-    // same graph with the suppressor bypassed (the unit's timing)
+    assert!(!c.report.notes.iter().any(|n| n.contains("one block later")), "{:?}", c.report.notes);
+    assert_eq!(c.params.unwrap(), freq_placed(base));
+    // the serialized latency is the transform's alone, as with the suppressor
+    // switched off in the strip (the unit's timing)
     let unit = common::test_unit();
     let m = Machine::with_unit("j999", &unit).unwrap();
     let latency = |f: &Fixture, name: &str| {
@@ -527,15 +538,17 @@ fn a_frequency_placed_suppressor_without_a_trackpad_block_is_one_block_later() {
             &mut Diagnostics::default(),
         )
         .unwrap();
-        let (h, _) = artifact::decode(&blob.expect("a blob")).unwrap();
+        let (h, p) = artifact::decode(&blob.expect("a blob")).unwrap();
         assert_eq!(h.latency as usize, report.latency_frames);
+        assert_eq!(p.latency(), report.latency_frames);
         h.latency as usize
     };
     let live = latency(&neo_fixture(true, false, true), "mic-neo-sens-alone-blob");
     let mut off = neo_fixture(true, false, true);
     off.effects[1] = unit_effect("Sens", "sens", &sens_state(6.0), true, None);
     let bypassed = latency(&off, "mic-neo-sens-off-blob");
-    assert_eq!(live, bypassed + 480);
+    assert_eq!(live, bypassed);
+    assert_eq!(live, 959);
 }
 
 /// Compile `f` with the graph text changed by `edit` and expect a refusal mentioning `why`.
@@ -585,7 +598,21 @@ fn a_trackpad_block_with_another_writer_into_the_delay_refuses() {
 }
 
 #[test]
-fn a_second_frequency_placed_suppressor_refuses() {
+fn a_frequency_placed_suppressor_in_processing_bypass_refuses() {
+    let mut f = neo_fixture(true, false, true);
+    let mut st = sens_state(6.0);
+    st.sections[0].params[0] = (0, 1.0);
+    f.effects[1] = unit_effect("Sens", "sens", &st, false, None);
+    let c = mic::compile(&f.tree("mic-neo-sens-id0"), &mic::Options::default(), &mut Diagnostics::default()).unwrap();
+    assert!(
+        c.refused() && c.report.refusals.iter().any(|r| r.contains("processing bypass")),
+        "{:?}",
+        c.report.refusals
+    );
+}
+
+#[test]
+fn two_frequency_placed_suppressors_run_in_series_on_the_spectra() {
     let mut f = neo_fixture(true, true, true);
     f.graph = f
         .graph
@@ -596,12 +623,12 @@ fn a_second_frequency_placed_suppressor_refuses() {
         );
     f.effects.push(unit_effect("Sens2", "sens", &sens_state(6.0), false, None));
     f.props.push(("Sens2".into(), 1000, "mic_sens.plist".into()));
-    let c = mic::compile(&f.tree("mic-neo-two-sens"), &mic::Options::default(), &mut Diagnostics::default()).unwrap();
-    assert!(
-        c.refused() && c.report.refusals.iter().any(|r| r.contains("second frequency-placed suppressor")),
-        "{:?}",
-        c.report.refusals
-    );
+    let one = neo_params(&neo_fixture(true, true, true), "mic-neo-one-sens");
+    let p = neo_params(&f, "mic-neo-two-sens");
+    let kinds: Vec<_> = p.pre.iter().map(core::mem::discriminant).collect();
+    let sf = one.pre.iter().position(|s| matches!(s, Stage::SensFreq(_))).unwrap();
+    assert!(matches!(p.pre[sf], Stage::SensFreq(_)) && matches!(p.pre[sf + 1], Stage::SensFreq(_)), "{kinds:?}");
+    assert_eq!(p.latency(), one.latency());
 }
 
 #[test]

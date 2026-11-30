@@ -35,6 +35,13 @@
 //! (`L` bins under the threshold, `M` bins otherwise). The result is
 //! clipped to `[floor, 1]` again.
 //!
+//! **Placement.** Before the chain's analysis transform the unit runs on
+//! time-domain blocks as above ([`Run::process`]). After it (a graph wiring
+//! the analysis spectra into the unit) it takes each microphone's analysis
+//! spectrum as `X` directly ([`Run::process_spectrum`]): the same frame
+//! (the chain's frames fall on the graph's blocks), the same periodogram
+//! and gain law, and no transform pair of its own, so no block of latency.
+//!
 //! TODO(SPEC): the clean behaviour summary fixes the law above up to the
 //! estimator and the artifact step's exact shape. The periodogram with its
 //! `M`-bin box, the box placement, the threshold switch of the gain box,
@@ -160,11 +167,27 @@ impl Run {
     /// `None` if the transform cannot be built. Not real time.
     pub fn new(p: &Sens, fs: f64) -> Option<Run> {
         let n = 2 * p.hop;
+        let window: Vec<f64> = (0..n).map(|i| Window::Quadrant.at(i, n, false)).collect();
+        Self::with_window(p, fs, window)
+    }
+
+    /// As [`Run::new`], with the frame's window given (`2 hop` samples):
+    /// the periodogram's normalization is that window's mean power. The
+    /// frequency-placed stage passes the chain's analysis window, whose
+    /// spectra it is given ([`Run::process_spectrum`]). Not real time.
+    pub fn with_window(p: &Sens, fs: f64, window: Vec<f64>) -> Option<Run> {
+        let n = 2 * p.hop;
         let bins = p.bins();
-        let wpow = (0..n).map(|i| Window::Quadrant.at(i, n, false).powi(2)).sum::<f64>() / n as f64;
+        if window.len() != n {
+            return None;
+        }
+        let wpow = window.iter().map(|w| w * w).sum::<f64>() / n as f64;
+        if !(wpow.is_finite() && wpow > 0.0) {
+            return None;
+        }
         Some(Run {
             fft: Fft::new(n)?,
-            window: (0..n).map(|i| Window::Quadrant.at(i, n, false)).collect(),
+            window,
             pnorm: 1.0 / (n as f64 * wpow),
             a_s: coef(p.hop, fs, p.signal_ms),
             a_g: coef(p.hop, fs, p.gain_ms),
@@ -210,10 +233,15 @@ impl Run {
     /// The periodogram of `frame` (the windowed frame's spectrum) into
     /// `raw`, boxed over the minimum length from each bin up.
     fn psd(&mut self) {
-        for (t, c) in self.tmp.iter_mut().zip(&self.frame) {
-            *t = (c.re * c.re + c.im * c.im) * self.pnorm;
-        }
+        Self::periodogram(&self.frame, self.pnorm, &mut self.tmp);
         Self::boxed(&mut self.cum, &self.tmp, &mut self.raw, self.p.min_len, 0);
+    }
+
+    /// `|x(k)|^2 pnorm` into `dst` (as many bins as `dst` holds).
+    fn periodogram(x: &[Complex], pnorm: f64, dst: &mut [f64]) {
+        for (t, c) in dst.iter_mut().zip(x) {
+            *t = (c.re * c.re + c.im * c.im) * pnorm;
+        }
     }
 
     /// The gain of one frame for mic `m` from `raw` into `g`.
@@ -262,6 +290,32 @@ impl Run {
         let g = &mut self.g[m * bins..(m + 1) * bins];
         for (gv, t) in g.iter_mut().zip(&self.tmp) {
             *gv = self.a_g * *gv + (1.0 - self.a_g) * t;
+        }
+    }
+
+    /// The frequency-placed suppressor: mic `m`'s spectrum of one analysis
+    /// frame (`x[..hop + 1]`, the frame windowed by the window this run was
+    /// made with), suppressed in place. The same law, frame and arithmetic
+    /// as [`Run::process`] on that frame, without its own transform pair and
+    /// so without its block of latency. DC and Nyquist come out real, as the
+    /// time-domain stage's inverse transform makes them. A bypassed stage is
+    /// refused by the compiler here (its timing on the spectrum is not
+    /// characterised) and passes the spectrum unchanged. Real time.
+    pub fn process_spectrum(&mut self, m: usize, x: &mut [Complex]) {
+        let hop = self.p.hop;
+        let bins = self.p.bins();
+        if m >= self.p.mics || x.len() < bins || self.p.bypass {
+            return;
+        }
+        Self::periodogram(&x[..bins], self.pnorm, &mut self.tmp);
+        Self::boxed(&mut self.cum, &self.tmp, &mut self.raw, self.p.min_len, 0);
+        self.gain(m);
+        let g = &self.g[m * bins..(m + 1) * bins];
+        x[0] = Complex::new(x[0].re * g[0] * self.out, 0.0);
+        x[hop] = Complex::new(x[hop].re * g[hop] * self.out, 0.0);
+        for (v, gk) in x[1..hop].iter_mut().zip(&g[1..hop]) {
+            let s = gk * self.out;
+            *v = Complex::new(v.re * s, v.im * s);
         }
     }
 
@@ -420,6 +474,61 @@ pub(crate) mod tests {
         // quiet (well under the profile): attenuated to the floor gain
         let g = rms(&y[1][10_000..]) / rms(&quiet[10_000 - 480..n - 480]);
         assert!((20.0 * g.log10() + 10.0).abs() < 0.2, "quiet gain {} dB", 20.0 * g.log10());
+    }
+
+    #[test]
+    fn the_frequency_placed_stage_is_the_same_law_on_the_same_frames() {
+        // the time-domain stage frames [previous block, this block]; the
+        // frequency-placed one is handed that frame's windowed spectrum
+        let p = params(2, 480);
+        let mut t = Run::new(&p, 48_000.0).unwrap();
+        let w: Vec<f64> = (0..960).map(|i| Window::Quadrant.at(i, 960, false)).collect();
+        let mut f = Run::with_window(&p, 48_000.0, w.clone()).unwrap();
+        let mut fft = Fft::new(960).unwrap();
+        // noise near the profile level with a level step, so the gain moves
+        let x: Vec<Vec<f32>> = (0..2)
+            .map(|c| {
+                let mut v = noise(48_000, 1e-5, 10 + c as u64);
+                v[24_000..].iter_mut().for_each(|s| *s *= 30.0);
+                v
+            })
+            .collect();
+        let mut blocks = vec![vec![0.0f32; 480]; 2];
+        let mut spec = vec![Complex::ZERO; 960];
+        for b in 0..x[0].len() / 480 {
+            for (blk, c) in blocks.iter_mut().zip(&x) {
+                blk.copy_from_slice(&c[b * 480..(b + 1) * 480]);
+            }
+            t.process(&mut blocks);
+            for (m, c) in x.iter().enumerate() {
+                for (i, v) in spec.iter_mut().enumerate() {
+                    let at = (b * 480 + i).checked_sub(480);
+                    let s = at.map_or(0.0, |a| f64::from(c[a]));
+                    *v = Complex::new(s * w[i], 0.0);
+                }
+                fft.forward(&mut spec);
+                let before: Vec<Complex> = spec[..481].to_vec();
+                f.process_spectrum(m, &mut spec);
+                // the same gain, bit for bit, applied to the same spectrum
+                let g = &f.g[m * 481..(m + 1) * 481];
+                assert_eq!(g, &t.g[m * 481..(m + 1) * 481], "block {b} mic {m}");
+                for k in 1..480 {
+                    let want = before[k].re * g[k];
+                    assert_eq!(spec[k].re, want, "block {b} mic {m} bin {k}");
+                }
+                assert_eq!((spec[0].im, spec[480].im), (0.0, 0.0));
+            }
+        }
+        // and the gain did move: the floor before the step, near 1 after
+        let g = &f.g[..481];
+        assert!(g[100] > 0.9, "{}", g[100]);
+    }
+
+    #[test]
+    fn a_window_of_the_wrong_length_or_no_power_is_refused() {
+        let p = params(1, 480);
+        assert!(Run::with_window(&p, 48_000.0, vec![1.0; 959]).is_none());
+        assert!(Run::with_window(&p, 48_000.0, vec![0.0; 960]).is_none());
     }
 
     #[test]
