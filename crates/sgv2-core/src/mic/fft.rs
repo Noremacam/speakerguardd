@@ -159,7 +159,8 @@ impl Fft {
         self.forward_scalar(data);
     }
 
-    /// In place, scaled by `1/N`. The fast body on aarch64, the scalar
+    /// In place, scaled by `1/N`. `data.len()` must be [`Fft::len`]; a
+    /// shorter slice is left untouched. The fast body on aarch64, the scalar
     /// reference elsewhere.
     #[inline]
     pub fn inverse(&mut self, data: &mut [Complex]) {
@@ -176,6 +177,9 @@ impl Fft {
 
     /// [`Fft::inverse`] by the scalar reference.
     pub fn inverse_scalar(&mut self, data: &mut [Complex]) {
+        if data.len() < self.n {
+            return;
+        }
         self.run(data, true);
         let s = 1.0 / self.n as f64;
         for v in data.iter_mut().take(self.n) {
@@ -526,6 +530,28 @@ mod v {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_entry_point_leaves_a_short_slice_untouched() {
+        let mut f = Fft::new(12).unwrap();
+        let x: Vec<Complex> = (0..7).map(|i| Complex::new(i as f64 + 1.0, 0.5 - i as f64)).collect();
+        type Entry = fn(&mut Fft, &mut [Complex]);
+        let entries: [(&str, Entry); 6] = [
+            ("forward", Fft::forward),
+            ("inverse", Fft::inverse),
+            ("forward_scalar", Fft::forward_scalar),
+            ("inverse_scalar", Fft::inverse_scalar),
+            ("forward_fast", Fft::forward_fast),
+            ("inverse_fast", Fft::inverse_fast),
+        ];
+        for (name, run) in entries {
+            let mut y = x.clone();
+            run(&mut f, &mut y);
+            for (a, b) in y.iter().zip(&x) {
+                assert!(a.re == b.re && a.im == b.im, "{name} changed a short slice");
+            }
+        }
+    }
 
     fn dft(x: &[Complex]) -> Vec<Complex> {
         let n = x.len();
