@@ -64,6 +64,13 @@
 //!
 //! [`Engine::process`] is real-time code: every buffer is made in
 //! [`Engine::new`].
+//!
+//! On aarch64 the transforms and the beams' multiply-accumulate run NEON
+//! bodies ([`fft`]: [`Fft::forward_fast`], [`fft::cmac`]); other hosts run
+//! their scalar references. The bodies agree to f64 rounding, so the f32
+//! output is mostly bit-identical across hosts; where a rounding-level
+//! difference crosses one of the suppressor's discrete choices (its box
+//! length) the outputs differ by a few frames' small gain change.
 
 pub mod artifact;
 pub mod blend;
@@ -627,15 +634,9 @@ impl Engine {
             for r in &mut self.pre[self.freq_start..] {
                 r.process_spectrum(m, &mut self.frame[..bins]);
             }
-            let w = &b.weights[m * bins..(m + 1) * bins];
-            for ((acc, wk), x) in self.beam.iter_mut().zip(w).zip(&self.frame) {
-                *acc = acc.plus(Complex::new(wk[0], wk[1]).times(*x));
-            }
+            fft::cmac(&mut self.beam, &b.weights[m * bins..(m + 1) * bins], &self.frame[..bins]);
             for (r, rb) in self.refs.iter_mut().zip(&self.params.refs) {
-                let w = &rb.weights[m * bins..(m + 1) * bins];
-                for ((acc, wk), x) in r.iter_mut().zip(w).zip(&self.frame) {
-                    *acc = acc.plus(Complex::new(wk[0], wk[1]).times(*x));
-                }
+                fft::cmac(r, &rb.weights[m * bins..(m + 1) * bins], &self.frame[..bins]);
             }
         }
         if let Some(eq) = &b.eq {
