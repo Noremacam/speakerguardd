@@ -895,3 +895,57 @@ class NoConfirmation(unittest.TestCase):
                 self.assertIn("--revert was removed", err)
                 self.assertIn("no older one to go back to", err)
                 self.assertIn("Nothing changed", err)
+
+
+class LockLoserKeepsScratch(unittest.TestCase):
+    """An invocation refused at the lock leaves the scratch directory to the
+    one that holds the lock; the holder still removes it when it is done."""
+
+    def setUp(self):
+        import tempfile
+        from aurora_speaker_upgrade import upgrade as up
+        self.up = up
+        self.saved = (up.LOCK, up.cmd_check, os.geteuid)
+        self.d = tempfile.mkdtemp()
+        up.LOCK = os.path.join(self.d, "lock")
+        self.scratch = os.path.join(self.d, "scratch")
+        os.geteuid = lambda: 0
+
+    def tearDown(self):
+        import shutil
+        self.up.LOCK, self.up.cmd_check, os.geteuid = self.saved
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def main(self, *argv):
+        with contextlib.redirect_stderr(__import__("io").StringIO()) as err:
+            rc = self.up.main(list(argv) + ["--scratch", self.scratch])
+        return rc, err.getvalue()
+
+    def test_refused_at_the_lock_keeps_the_holders_scratch(self):
+        import fcntl
+        up = self.up
+        up.cmd_check = lambda a: self.fail("a refused invocation ran its command")
+        stage = os.path.join(self.scratch, "scratch-x", "stage-y")
+        os.makedirs(stage)
+        fd = os.open(up.LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)          # the running invocation
+            for cmd in ("check", "run", "collect"):
+                argv = [cmd] + (["--out", os.path.join(self.d, "out")] if cmd == "collect" else [])
+                rc, err = self.main(*argv)
+                self.assertEqual(rc, up.EXIT_RETRY, cmd)
+                self.assertIn("another aurora-speaker-upgrade is running", err)
+                self.assertTrue(os.path.isdir(stage), cmd)
+        finally:
+            os.close(fd)
+
+    def test_lock_holder_removes_its_scratch(self):
+        up = self.up
+
+        def check(a):
+            os.makedirs(os.path.join(a.scratch, "scratch-x"))
+            return up.EXIT_OK
+        up.cmd_check = check
+        rc, _ = self.main("check")
+        self.assertEqual(rc, up.EXIT_OK)
+        self.assertFalse(os.path.lexists(self.scratch))
