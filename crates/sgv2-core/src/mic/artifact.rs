@@ -41,6 +41,9 @@ pub const VERSION: u32 = 2;
 pub const HEADER_LEN: usize = 76;
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const FLAG_PARTIAL: u32 = 1;
+/// The suppressor order that older blobs carried; written into the reserved
+/// word so that older decoders still accept new blobs.
+const LEGACY_SENS_ORDER: usize = 48;
 pub const UNIT_LEN: usize = 32;
 
 /// What the blob is bound to.
@@ -304,8 +307,10 @@ fn put_stages(o: &mut Vec<u8>, stages: &[Stage]) {
                 put_u32(o, s.hop as u32);
                 put_u32(o, s.bypass as u32);
                 // Reserved: held the suppressor's AR order, which the stage no
-                // longer uses. Kept so blobs already installed still load.
-                put_u32(o, 0);
+                // longer uses. It still carries a value that older decoders
+                // accept (1 to 128 and below twice the hop), so blobs load in
+                // both directions across an upgrade or a downgrade.
+                put_u32(o, LEGACY_SENS_ORDER.min((2 * s.hop).saturating_sub(1)).max(1) as u32);
                 for v in [s.signal_ms, s.gain_ms, s.output_db, s.floor_db, s.multiplier] {
                     put_f64(o, v);
                 }

@@ -201,7 +201,7 @@ impl Run {
         let inv = 1.0 / len as f64;
         for (k, d) in dst.iter_mut().enumerate() {
             // [lo, hi) clipped to the bins
-            let lo = (k + len).saturating_sub(back + len).min(bins);
+            let lo = k.saturating_sub(back).min(bins);
             let hi = (k + len).saturating_sub(back).min(bins);
             *d = if hi > lo { (cum[hi] - cum[lo]) * inv } else { 0.0 };
         }
