@@ -9,17 +9,44 @@
   },
   "_voicing_pre_bound_doc": "Keyed by the speaker identity the tuning bundle names (its AID), not the board (2026-11-21): AID13 (the J413's speakers) woofers -0.043 / tweeters 0. The 0 dB entries (AID9, AID35, AID44) had no effect and are dropped; the values are unchanged. What it is: an interim never-louder bound, one gain in dB (<= 0) per unit lane, applied by the PipeWire voicing graph after the voicing plugin, so that no lane of the generated voicing is louder than macOS while a voicing law is still open. It is derived from our full-chain safety scan of v2's voicing against the macOS chain's own render (bound.py: worst louder excess + 0.03 dB, L/R pairs equal); protection is unchanged and governs. Each entry goes when its speaker's laws are exact. History: 2026-11-07 first bounds on four boards while the Comp onset/param-69 and the AID44 q2 detector laws were open (J413 woofers -1.09 dB). 2026-11-08: J413 woofers -0.883/-0.884 dB and J316s -0.097 dB came from references that were not the macOS chain; against corrected references (each Mac's DSP-database strip for its speaker ID, and the property strip) the J413 woofers need -0.041 dB (woofer bursts at velocity 1.0013x, VirtBass/Tone onset precision) and every other lane 0; re-run on the next tree: J413 woofers -0.043 dB, all else 0. A 0 means that lane is at parity on every scan row.",
   "voicing_pre_bound_db": {
-    "AID13": [-0.043, -0.043, 0.0, 0.0]
+    "AID13": [
+      -0.043,
+      -0.043,
+      0.0,
+      0.0
+    ]
   },
   "_voicing_pre_lowpass_doc": "Keyed by the bundle's speaker identity (AID<n>), like voicing_pre_bound_db (2026-11-21). Interim never-louder band limit, not a macOS law. {hz, order}: an even-order Butterworth low-pass built from PipeWire bq_lowpass sections in FRONT of the voicing plugin. History: 2026-11-07, J700 only: v2's AID44 ControlFreak lacked the AU's reconstruction low-pass, so above ~17 kHz the box was up to +23 dB (+30 dB at 0 dBFS) louder than macOS and its saturation aliased a loud high-frequency input into 9-16.5 kHz; the lane trim could hold neither. 17.4 kHz order 8 (with the J700 trim): AID44 box rig (installed AU, 362 tones/pink/steps incl. 16-23.75 kHz probes) 0 louder cases, worst -0.58 dB; full AID44 voicing VLS 30 Hz-19.5 kHz 0 louder bands, worst -0.03 dB; cost at 16 kHz -0.1 dB. 2026-11-08: the AID44 ControlFreak saturation, reconstruction and drive laws are exact on the box rig (steady and 20 kHz), so no speaker carries the low-pass; the mechanism stays for a future open law.",
   "voicing_pre_lowpass": {},
   "_operating_volume_cap_doc": "Per board: a cap on the operating volume, dB on the amp volume control's own TLV, from -40 to 0. It only lowers what the machine reports and is never a value of its own: the operating volume is the ceiling the card reports under the grant (every amp volume's TLV maximum: 0 dB, or on a machine whose speaker only a lease may lift, macaudio spk_fixed_ceiling, that ceiling: the J873g's -16 dB, aurora-silicon/linux#1862). The self-check records the cap (selfcheck.bind volume_cap_cdb); the supervisor grants only while every amp sits exactly at the card's ceiling and that ceiling is at or below the cap. A card that reports no ceiling is never granted, with or without an entry here. No board needs one today; anything malformed refuses the board.",
   "operating_volume_cap_db": {},
-  "units_at_parity": ["spp3", "lsm2", "atsp", "lsid"],
+  "units_at_parity": [
+    "spp3",
+    "lsm2",
+    "atsp",
+    "lsid"
+  ],
   "_playback_rows_doc": "Protected playback rows on record, by the tuning bundle's speaker identity (AID<n>, as identify names it). A row is sound played through speakerguardd v2's protection on that speaker and measured with V/I sense and the Mac's own microphone. covers: 'loud-step' = a step to full volume (slider 1.0); 'thermal-ramp' = a sustained hold long enough for the thermal model to climb (minutes), with the protection's temperatures and gain recorded. A speaker is proven when its rows (each with evidence) cover playback_covers; a silent self-check pass is not a playback row. Two users: provisioning refuses a graph with a protection type in units_need_playback_rows on a speaker that is not proven (LSID's static release, which runs the J713/J813/K114/K116 tunings open loop on their LSM2 model, so unproven speakers like AID49 and AID50 stay muted until rows exist), and aurora-speaker-upgrade's boot unit switches no unproven speaker to v2 (by hand, `run` still can). A speaker with no rows (AID49) is not proven. Add a row only with its evidence.",
-  "playback_covers": ["loud-step", "thermal-ramp"],
-  "units_need_playback_rows": ["lsid"],
+  "playback_covers": [
+    "loud-step",
+    "thermal-ramp"
+  ],
+  "units_need_playback_rows": [
+    "lsid"
+  ],
   "playback_rows": {
+    "AID4": [
+      {
+        "date": "2026-11-30",
+        "board": "j313",
+        "what": "slider 0.3 / 0.6 / 1.0 ladder for 60 / 60 / 300 s (-8.07 dBFS RMS stereo pink noise), built-in mic capture (sgv2.mic.j313), supervisor kill -9 at 270.2 s; speakerguardd v2 1.0.0-alpha.2 (#288 193093f) on 7.3.0-j313-sgv2+ (linux main 42169a041546, macOS 27.2 26B123 AID4 tuning via aurora-speaker-upgrade)",
+        "covers": [
+          "loud-step",
+          "thermal-ramp"
+        ],
+        "evidence": "j313 ladder 2026-11-30 09:46 CET: 39,723 records, lost=0, health_or=0x0, 0 xruns on sgv2.voicing.j313.out (2.6-3.3 ms, B/Q 0.24-0.30); Atsp open-loop coil max 116.27 / 116.00 C (tmg 85.99 / 85.90 C, modeled power max 2.781 / 2.719 W, gain 0.00 dB); built-in mic RMS -28.1 / -19.9 / -10.4 dBFS at 0.3 / 0.6 / 1.0; kill -9 at 270.2 s withdrew protection at once (owner gone, 1 start refused), restored saved thermal state (112.2/111.6 -> 103.5/102.7 C), and re-granted lease in 1.457 s; idle released cleanly to Speaker Protection=0, 0 kernel audio/TDM/DART errors"
+      }
+    ],
     "AID12": [
       {
         "date": "2026-11-25",
@@ -90,6 +117,18 @@
           "thermal-ramp"
         ],
         "evidence": "j713 ladder 2026-11-25 19:35 EST: 39,275 records, lost=0, health_or=0x0, 0 amp/TDM faults (0,0,0 across all 4 sn012776 amps); woofer coil max 102.15 / 100.51 C (1.669 / 1.595 W), tweeter coil max 133.28 / 133.42 C (0.407 / 0.400 W), LSM2 limiter held -1.09 dB equilibrium at ~132.5 C; mic capture -31.5 / -33.1 dBFS; kill -9 withdrew protection at once (1 start refused), restored saved thermal state, and re-granted lease in 1.415 s"
+      }
+    ],
+    "AID41": [
+      {
+        "date": "2026-11-24",
+        "board": "j716c",
+        "what": "slider 0.3 / 0.6 / 1.0 ladder for 60 / 60 / 300 s (-6 dBFS pink noise), 3-ch AppleJ716HPAI mic capture, supervisor kill -9 at +150 s of the 1.0 hold; v2 on Linux 7.3.0 (main d420ae2bd61a + t8152_aop_audio SenseRing c3feb10d6265 + J716c speakers df9f3c9377f6)",
+        "covers": [
+          "loud-step",
+          "thermal-ramp"
+        ],
+        "evidence": "lab row 2026-11-24 (j716c ladder, main d420ae2bd61a + c3feb10d6265 + df9f3c9377f6): 39762 rows, health_or 0x0, 0 lost frames, sense_delay 1600..1632, 0,0,0 amp fault status on all 6 amps; model max 103.9 / 103.8 / 103.9 / 103.8 C (woofers) and 58.0 / 58.1 C (tweeters); closed-loop fresh max 87.6 / 86.4 / 84.1 / 85.9 C (woofers) and 45.8 / 47.9 C (tweeters) with aligned coil resistance across all 6 channels before (3.895 / 3.884 / 3.917 / 3.928 / 3.421 / 3.428 ohm) and after kill -9 (4.008 / 3.996 / 4.015 / 4.040 / 3.426 / 3.452 ohm); mic capture [-39.2, -35.9, -36.5] dBFS; lease re-granted 1.254 s after kill -9"
       }
     ],
     "AID42": [
