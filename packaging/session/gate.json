@@ -26,7 +26,7 @@
     "atsp",
     "lsid"
   ],
-  "_playback_rows_doc": "Protected playback rows on record, by the tuning bundle's speaker identity (AID<n>, as identify names it). A row is sound played through speakerguardd v2's protection on that speaker and measured with V/I sense and the Mac's own microphone. covers: 'loud-step' = a step to full volume (slider 1.0); 'thermal-ramp' = a sustained hold long enough for the thermal model to climb (minutes), with the protection's temperatures and gain recorded. A speaker is proven when its rows (each with evidence) cover playback_covers; a silent self-check pass is not a playback row. Two users: provisioning refuses a graph with a protection type in units_need_playback_rows on a speaker that is not proven (LSID's static release, which runs the J713/J813/K114/K116 tunings open loop on their LSM2 model, so unproven speakers like AID42, AID49 and AID50 stay muted until rows exist), and aurora-speaker-upgrade's boot unit switches no unproven speaker to v2 (by hand, `run` still can). A speaker with no rows (AID42) is not proven. Add a row only with its evidence.",
+  "_playback_rows_doc": "Protected playback rows on record, by the tuning bundle's speaker identity (AID<n>, as identify names it). A row is sound played through speakerguardd v2's protection on that speaker and measured with V/I sense and the Mac's own microphone. covers: 'loud-step' = a step to full volume (slider 1.0); 'thermal-ramp' = a sustained hold long enough for the thermal model to climb (minutes), with the protection's temperatures and gain recorded. A speaker is proven when its rows (each with evidence) cover playback_covers; a silent self-check pass is not a playback row. Two users: provisioning refuses a graph with a protection type in units_need_playback_rows on a speaker that is not proven (LSID's static release, which runs the J713/J813/K114/K116 tunings open loop on their LSM2 model, so unproven speakers like AID49 and AID50 stay muted until rows exist), and aurora-speaker-upgrade's boot unit switches no unproven speaker to v2 (by hand, `run` still can). A speaker with no rows (AID49) is not proven. Add a row only with its evidence.",
   "playback_covers": [
     "loud-step",
     "thermal-ramp"
@@ -117,6 +117,18 @@
           "thermal-ramp"
         ],
         "evidence": "j713 ladder 2026-11-25 19:35 EST: 39,275 records, lost=0, health_or=0x0, 0 amp/TDM faults (0,0,0 across all 4 sn012776 amps); woofer coil max 102.15 / 100.51 C (1.669 / 1.595 W), tweeter coil max 133.28 / 133.42 C (0.407 / 0.400 W), LSM2 limiter held -1.09 dB equilibrium at ~132.5 C; mic capture -31.5 / -33.1 dBFS; kill -9 withdrew protection at once (1 start refused), restored saved thermal state, and re-granted lease in 1.415 s"
+      }
+    ],
+    "AID42": [
+      {
+        "date": "2026-11-30",
+        "board": "j813",
+        "what": "slider 0.3 / 0.6 / 1.0 ladder for 60 / 60 / 300 s (-8.07 dBFS RMS stereo pink noise), built-in mic capture (sgv2.mic.j813), supervisor kill -9 at 270.1 s; speakerguardd v2 1.0.0-alpha.2 (51a0d09) on 7.3.0-aurora-j813-sgv2+ (owner-collected macOS 27.2.1 26B131 AID42 tuning with lsm2-param-fill)",
+        "covers": [
+          "loud-step",
+          "thermal-ramp"
+        ],
+        "evidence": "j813 ladder 2026-11-30 09:03 CET: 39,752 records, lost=0, health_or=0x0, 0 amp/TDM/DART faults (0,0,0 across all 4 sn012776 amps); woofer coil max 101.02 / 97.61 C (tmg 69.19 / 67.93 C, 1.373 / 1.248 W), tweeter coil max 126.60 / 126.77 C (tmg 94.67 / 94.75 C, 0.321 / 0.315 W), LSM2 thermal limiter engaged at ~120.0 C (t=195.4 s) holding -0.25 dB max; built-in mic RMS -52.9 / -25.8 / -18.6 dBFS at 0.3 / 0.6 / 1.0; kill -9 at 270.1 s withdrew protection at once (owner gone), restored saved thermal state (124.3 -> 117.5 C), and re-granted lease in 1.365 s (0 starts refused); idle released cleanly to Speaker Protection=0"
       }
     ],
     "AID44": [
