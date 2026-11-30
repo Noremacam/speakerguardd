@@ -912,8 +912,14 @@ impl GainSrc {
         Self { taps: [0.0; MAX_GAIN_SRC_TAPS], ring: [0.0; MAX_GAIN_SRC_TAPS], len: 1, cursor: 0, factor: 1, phase: 0 };
 
     fn new(factor: usize, fs: f64) -> Self {
+        Self::shortened(factor, fs, 0)
+    }
+
+    /// The same interpolator with its sine window `shorten` taps shorter
+    /// (see `band_zero_gain_lead`).
+    fn shortened(factor: usize, fs: f64, shorten: usize) -> Self {
         let factor = factor.clamp(1, 8);
-        let window_len = (libm::round(fs / 1000.0) as usize).clamp(1, 192);
+        let window_len = (libm::round(fs / 1000.0) as usize).saturating_sub(shorten).clamp(1, 192);
         let triangle_len = 2 * factor - 1;
         let len = (window_len + triangle_len - 1).min(MAX_GAIN_SRC_TAPS);
         let mut window = [0.0f32; 192];
@@ -1108,6 +1114,32 @@ fn band_rate_factors(p: &Params, fs: f64) -> [usize; BANDS] {
     factors
 }
 
+/// How many taps band 0's gain interpolator window is shorter on an
+/// automated algorithm-3 box whose detectors keep the per-band cadence (the
+/// macOS 27 units, see `cadence`). Those units still budget band 0 at the
+/// reduced rate the automated pick selects (`band_zero_factor`'s automated
+/// branch: 100 dB at quality 1, 65 dB otherwise) and apply each reduced-rate
+/// gain over its whole group, so band 0's gain leads by about half a group.
+/// The interpolator reproduces that lead when its one-millisecond window
+/// loses `factor - 1` taps. Black-box (26B8125 units, MBC alone, 125 Hz
+/// steps from -40 dBFS to full scale at eight phases, band-0 edges
+/// 100-400 Hz x orders 6-12): the gain after the step then follows the
+/// unit within 0.20 dB in every 4 ms window (up to 1.29 dB louder with the
+/// full window); steady tones are unchanged. Every other box keeps the full
+/// window.
+fn band_zero_gain_lead(p: &Params, fs: f64) -> usize {
+    let automated = p.threshold_automation.iter().any(|curve| curve.count != 0);
+    if cadence(p) != Cadence::Pick || !automated || p.algorithm < 3 || p.band[0].mode != BandMode::Active {
+        return 0;
+    }
+    let half_order = (effective_order(p.crossover_order[0]) / 2) as f64;
+    let edge = p.crossover_hz[0].min(p.crossover_hz[1] / 1.25).min(p.crossover_hz[2] / (1.25 * 1.25));
+    let budget = if p.render_quality == 1 { 100.0 } else { 65.0 };
+    let separation = 2.0 * libm::pow(2.0, budget / (6.0 * half_order));
+    let factor = libm::floor(fs / (separation * edge)).max(1.0) as usize;
+    factor - 1
+}
+
 impl SlidingMax {
     const EMPTY: Self =
         Self { value: [0.0; MAX_DETECTOR_WINDOW], index: [0; MAX_DETECTOR_WINDOW], head: 0, len: 0, next: 0 };
@@ -1281,7 +1313,13 @@ impl Run {
             analytic_pick: cadence(q) == Cadence::AnalyticPick,
             band_zero_pick_lag: cadence(q) == Cadence::PickEight && !(q.algorithm >= 3 && band_factor[0] > 1),
             band_zero_previous_pick: 0.0,
-            gain_src: core::array::from_fn(|b| GainSrc::new(detector_factor[b], band_rate[b])),
+            gain_src: core::array::from_fn(|b| {
+                if b == 0 {
+                    GainSrc::shortened(detector_factor[0], band_rate[0], band_zero_gain_lead(q, fs))
+                } else {
+                    GainSrc::new(detector_factor[b], band_rate[b])
+                }
+            }),
             half_analysis_low_a: [[[[0.0; 2]; MAX_FILTERS]; XOVERS]; MAX_CHANNELS],
             half_analysis_high_a: [[[[0.0; 2]; MAX_FILTERS]; XOVERS]; MAX_CHANNELS],
             half_analysis_low_b: [[[[0.0; 2]; MAX_FILTERS]; XOVERS]; MAX_CHANNELS],
@@ -2030,6 +2068,45 @@ mod tests {
 
         p.algorithm = 1;
         assert_eq!(band_rate_factors(&p, 48_000.0), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn band_zero_gain_lead_only_on_automated_per_band_cadence() {
+        let mut p = params();
+        p.algorithm = 3;
+        p.render_quality = 1;
+        p.selected_rate_band_zero = false;
+        p.crossover_hz = [150.0, 975.0, 9000.0];
+        // No threshold automation: full window.
+        assert_eq!(band_zero_gain_lead(&p, 48_000.0), 0);
+        p.threshold_automation[0].count = 2;
+        p.threshold_automation[0].points[..2].copy_from_slice(&[
+            AutomationPoint { input: -64.0, value: -30.0 },
+            AutomationPoint { input: 0.0, value: -20.0 },
+        ]);
+        // The automated pick's budget: factors 3/8/15/23 at orders 6/8/10/12.
+        for (order, lead) in [(6.0, 2), (8.0, 7), (9.0, 14), (10.0, 14), (12.0, 22)] {
+            p.crossover_order[0] = order;
+            assert_eq!(band_zero_gain_lead(&p, 48_000.0), lead, "order {order}");
+        }
+        // A shallow edge needs no reduced rate, so no lead.
+        p.crossover_order[0] = 4.0;
+        p.crossover_hz[0] = 400.0;
+        assert_eq!(band_zero_gain_lead(&p, 48_000.0), 0);
+        p.crossover_order[0] = 10.0;
+        p.crossover_hz[0] = 150.0;
+        // The eight-frame automated pick (25G83 units) and algorithms 0-2 keep the full window.
+        p.selected_rate_band_zero = true;
+        assert_eq!(band_zero_gain_lead(&p, 48_000.0), 0);
+        p.selected_rate_band_zero = false;
+        p.algorithm = 2;
+        assert_eq!(band_zero_gain_lead(&p, 48_000.0), 0);
+        // A zero lead is the ordinary interpolator.
+        let a = GainSrc::new(1, 48_000.0);
+        let b = GainSrc::shortened(1, 48_000.0, 0);
+        assert_eq!(a.len, b.len);
+        assert_eq!(a.taps[..a.len], b.taps[..b.len]);
+        assert_eq!(GainSrc::shortened(1, 48_000.0, 14).len, 34);
     }
 
     #[test]
