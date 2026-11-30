@@ -1127,7 +1127,13 @@ def main(argv=None):
             # only repeats the gate's switch; neither waits for a run.
             return cmds[a.cmd](a)
         with locked():
-            return cmds[a.cmd](a)
+            try:
+                return cmds[a.cmd](a)
+            finally:
+                # Only the lock holder owns the scratch directory: a run
+                # refused at the lock leaves the running one's files alone.
+                if a.cmd in ("run", "collect", "check"):
+                    collect.rmtree(a.scratch)
     except Refused as e:
         say(f"REFUSED: {e}")
         return EXIT_REFUSED
@@ -1140,6 +1146,3 @@ def main(argv=None):
     except Exception as e:
         say(f"internal error ({type(e).__name__}): {e}; nothing switched")
         return EXIT_ERROR
-    finally:
-        if a.cmd in ("run", "collect", "check"):
-            collect.rmtree(a.scratch)
