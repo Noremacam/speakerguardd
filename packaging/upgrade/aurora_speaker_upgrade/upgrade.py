@@ -46,7 +46,7 @@ import tempfile
 import time
 import urllib.error
 
-from . import collect, ipsw, unit
+from . import collect, fill_provider, ipsw, unit
 from .asahi_firmware import aea_ro, apfs_ro
 from .asahi_firmware import audio_tuning
 
@@ -181,13 +181,17 @@ def from_ipsw(identity, a, spid, known, scratch):
     # Reaching Apple is not an answer: no network (a laptop whose Wi-Fi
     # connects only after login), a timeout or a server error is Retry, which
     # leaves no refusal record, so the next boot tries again.
-    try:
-        pinned_builds = [b for b, _ in ipsw.pin()[1]]
-    except ipsw.IpswError:
-        pinned_builds = None
-    preferred = unit.installer_fill_build(identity, f"AID{identity.acoustic}",
-                                          getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES),
-                                          pinned_builds=pinned_builds)
+    provider = getattr(a, "fill_provider", None)
+    if fill_provider.has_linux_provider(provider):
+        preferred = None
+    else:
+        try:
+            pinned_builds = [b for b, _ in ipsw.pin()[1]]
+        except ipsw.IpswError:
+            pinned_builds = None
+        preferred = unit.installer_fill_build(identity, f"AID{identity.acoustic}",
+                                              getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES),
+                                              pinned_builds=pinned_builds)
     try:
         kw = {"preferred_build": preferred} if preferred else {}
         vol, rng, build, url = ipsw.open_system(identity.board, url=a.ipsw, **kw)
@@ -210,16 +214,30 @@ def from_ipsw(identity, a, spid, known, scratch):
     b, sysbuild = collect.collect(st, identity, spid, known)
     if sysbuild != build:
         raise collect.CollectError(f"the restore image's System volume is macOS {sysbuild}, not {build}")
+    component = collect.component_sha256(st)
+    prov = {"source": url.rsplit("/", 1)[-1], "macos_build": sysbuild}
+    if collect.lsm2_fill.needs_fill(b):
+        try:
+            derived = fill_provider.derive(b, collect.audiodsp_path(st), component, provider=provider)
+        except fill_provider.FillUnavailable:
+            derived = None
+        except fill_provider.FillError as e:
+            raise collect.CollectError(f"Linux lsm2 fill derivation failed: {e}") from None
+        if derived is not None:
+            b = collect.attach_fill(b, derived, component)
+            active = fill_provider.default_provider() if provider is None else provider
+            prov["lsm2_fill_from"] = getattr(active, "name", "ipsw")
     say(f"{rng.fetched >> 20} MiB fetched from Apple")
-    return b, {"source": url.rsplit("/", 1)[-1], "macos_build": sysbuild}, collect.component_sha256(st)
+    return b, prov, component
 
 
-def with_fill(identity, b, component, dirs):
-    """b with this unit's lsm2 readback when its short presets need one
-    (collect.attach_fill decides whether it fits); refuses without one."""
+def with_fill(identity, b, component, dirs, fill_from=None):
+    """b with this unit's lsm2 fill when its short presets need one:
+    keeps a Linux IPSW-derived fill already attached in from_ipsw(), otherwise
+    falls back to the legacy installer readback until readback removal lands."""
     m = json.loads(b[audio_tuning.MANIFEST])
     if not collect.lsm2_fill.needs_fill(b) or m.get("lsm2_param_fill") is not None:
-        return b, None
+        return b, fill_from
     reasons = []
     for d, fill in unit.installer_fill(identity, m.get("aid"), dirs):
         try:
@@ -283,7 +301,7 @@ def acquire(identity, a):
     if dropped:
         say(f"the bundle carries {', '.join(dropped)}, which this speakerguardd does not read yet; "
             "it is stored without it")
-    b, fill_from = with_fill(identity, b, component, a.installer_dirs)
+    b, fill_from = with_fill(identity, b, component, a.installer_dirs, fill_from=prov.get("lsm2_fill_from"))
     m = json.loads(b[audio_tuning.MANIFEST])
     if m.get("unit_id") != identity.unit:
         raise Refused("the bundle does not name this unit")
@@ -846,7 +864,7 @@ def _cmd_run(a):
     have = store.read_bundle()
     m = json.loads(have[audio_tuning.MANIFEST]) if have else {}
     switched_here = bool(state.get("switched") and have and m.get("unit_id") == identity.unit)
-    if switched_here:
+    if switched_here and not getattr(a, "force", False):
         if (mode != "dual" or read_text(store.interface) == "v2\n") \
                 and (getattr(a, "at_boot", False) or v2_owns_speakers(mode, card)):
             say(f"nothing to do: speakerguardd v2 owns the speakers with {m.get('aid')} from macOS "
@@ -938,8 +956,9 @@ def refusal_key(identity):
             fingerprint = result.stdout.strip()
             if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{16}", fingerprint):
                 h.update(f"audio\0{fingerprint}\0".encode())
-    for p in [os.path.abspath(__file__), tool("speakerguardd-provision"), selfcheck_tool, *PARITY, GATE,
-              ipsw.CATALOG]:
+    for p in [os.path.abspath(__file__), os.path.abspath(collect.__file__),
+              os.path.abspath(fill_provider.__file__), tool("speakerguardd-provision"), selfcheck_tool,
+              *PARITY, GATE, ipsw.CATALOG]:
         try:
             with open(p or "", "rb") as f:
                 h.update(hashlib.sha256(f.read()).digest())
@@ -1039,6 +1058,7 @@ def cmd_status(a):
                       else "present" if m.get("lsm2_param_fill") is not None else "not required",
                       "lsm2_fill_next": "the installer's readback on this Mac's macOS, from the pinned build"
                       if fill_needed else None,
+                      "lsm2_fill_source": st.get("lsm2_fill_from"),
                       "kernel_interface": mode, "switched": bool(st.get("switched")),
                       "setting": (read_text(store.interface) or "").strip() or None,
                       "source": st.get("source"), "aid": m.get("aid"), "macos_build": m.get("macos_build"),
