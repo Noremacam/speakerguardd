@@ -1,21 +1,22 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 The Aurora Silicon Contributors
-"""Linux-side lsm2 parameter fill provider interface.
+"""Linux-side lsm2 parameter fill provider.
 
 Short lsm2 presets in the pinned macOS 27.2 restore image omit base-schema
-parameters that AudioDSP supplies at load time. A Linux fill provider computes
-`lsm2-param-fill.bin` directly from the staged restore image files (the
-AudioDSP binary and the AID/Common tunings) with no macOS runtime.
+parameters that AudioDSP supplies at load time. This module derives
+`lsm2-param-fill.bin` directly on Linux from the staged restore image files
+(the AudioDSP component's declarative parameter forest via `lsm2_schema` and
+the selected AID/Common tunings) with no macOS runtime and no installer
+readback.
 
-No Apple values, offsets or tables live here: a provider derives values solely
-from the staged restore image passed at runtime. Until the IPSW derivation
-backend lands, the default provider reports `FillUnavailable` so callers can
-keep their current fail-closed behaviour (or legacy readback fallback until
-readback removal merges together with the derivation).
+No Apple values, offsets, symbols or tables live here: everything is derived
+structurally from the staged restore image passed at runtime.
 """
 import hashlib
 import json
+import struct
 
+from . import lsm2_schema
 from .asahi_firmware import audio_tuning, lsm2_fill
 
 
@@ -24,7 +25,7 @@ class FillError(ValueError):
 
 
 class FillUnavailable(FillError):
-    """No Linux fill derivation backend is wired for this preset yet."""
+    """No Linux fill derivation backend is wired for this preset."""
 
 
 class FillProvider:
@@ -71,6 +72,45 @@ class FillProvider:
         return data
 
 
+def _saved_param_bits(data):
+    """Decode {id: f32_bits} from an lsm2 global parameter section."""
+    lsm2_fill.preset_ids(data)
+    _, _, count = struct.unpack_from(">III", data)
+    return dict(struct.unpack_from(">II", data, 12 + 8 * i) for i in range(count))
+
+
+class IpswFillProvider(FillProvider):
+    """Derives lsm2-param-fill.bin on Linux from the staged AudioDSP binary."""
+
+    name = "ipsw"
+
+    def __init__(self):
+        self._cache_key = None
+        self._cache_schema = None
+
+    def _schema(self, audiodsp_path, component_sha256):
+        key = (audiodsp_path, component_sha256)
+        if self._cache_key != key:
+            try:
+                self._cache_schema = lsm2_schema.read(audiodsp_path)
+            except lsm2_schema.SchemaError as e:
+                raise FillError(f"cannot extract lsm2 parameter schema from AudioDSP: {e}") from None
+            self._cache_key = key
+        return self._cache_schema
+
+    def read_parameters(self, strip_path, effect, files, audiodsp_path, component_sha256):
+        schema = self._schema(audiodsp_path, component_sha256)
+        saved = _saved_param_bits(effect["aupreset"]["data"])
+        unknown = set(saved) - lsm2_schema.ADMITTED_IDS
+        if unknown:
+            raise FillError(f"short lsm2 preset carries {len(unknown)} unknown saved ID(s)")
+        published = [
+            {"id": pid, "name": label, "bits": saved.get(pid, default_bits)}
+            for pid, (label, default_bits) in sorted(schema.items())
+        ]
+        return {"unit_version": 0, "component_sha256": component_sha256, "published": published}
+
+
 class CallableFillProvider(FillProvider):
     """Adapts a plain read_parameters callable into a FillProvider."""
 
@@ -83,15 +123,15 @@ class CallableFillProvider(FillProvider):
 
 
 class UnavailableFillProvider(FillProvider):
-    """Placeholder until the IPSW lsm2 derivation backend is wired."""
+    """Provider that always reports no Linux derivation backend."""
 
     name = "unavailable"
 
     def read_parameters(self, strip_path, effect, files, audiodsp_path, component_sha256):
-        raise FillUnavailable("Linux lsm2 fill derivation from the pinned restore image is not wired yet")
+        raise FillUnavailable("Linux lsm2 fill derivation from the pinned restore image is unavailable")
 
 
-_DEFAULT_PROVIDER = UnavailableFillProvider()
+_DEFAULT_PROVIDER = IpswFillProvider()
 
 
 def default_provider():

@@ -293,8 +293,6 @@ class Boundaries(unittest.TestCase):
             ident = mock.Mock(board="j413", acoustic=13)
             rng = mock.Mock(fetched=0)
             with mock.patch.object(up.ipsw, "open_system", return_value=(object(), rng, "26B123", "https://x/y.ipsw")), \
-                    mock.patch.object(up.ipsw, "pin", side_effect=up.ipsw.IpswError("no pin")), \
-                    mock.patch.object(up.unit, "installer_fill_build", return_value=None), \
                     mock.patch.object(up.collect, "stage", side_effect=OSError(_errno.ENOSPC, "No space left on device")), \
                     mock.patch.object(up, "say"):
                 with self.assertRaises(up.Retry) as cm:
