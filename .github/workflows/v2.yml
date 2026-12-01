@@ -54,6 +54,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
+          # Each output is 1 or 0; the jobs and steps below compare with '1'.
           rust=0 python=0 session=0 upgrade=0 diffrig=0
           all() { rust=1 session=1 upgrade=1 diffrig=1; }
           if [ "$EVENT" != pull_request ] && [ "$EVENT" != pull_request_target ]; then
@@ -87,7 +88,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     needs: clean
-    if: needs.clean.outputs.rust == 'true'
+    if: needs.clean.outputs.rust == '1'
     runs-on: ${{ (vars.AURORA_SELF_HOSTED == 'on' && (github.event_name == 'pull_request_target' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'))) && (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest')) && fromJSON('["self-hosted","aurora-buildbox","x64"]') || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -128,7 +129,7 @@ jobs:
     # a minute or so each. One job runs the ones this change touches.
     name: Python (rig tools, session side, aurora-speaker-upgrade)
     needs: clean
-    if: needs.clean.outputs.python == 'true'
+    if: needs.clean.outputs.python == '1'
     runs-on: ${{ (vars.AURORA_SELF_HOSTED == 'on' && (github.event_name == 'pull_request_target' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')))) && fromJSON('["self-hosted","aurora-buildbox","x64"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
@@ -143,12 +144,12 @@ jobs:
           got=$(git cat-file -p HEAD | sed -n 's/^parent //p' | sed -n 2p)
           [ "$got" = "$WANT" ] || { echo "::error::refs/pull merge ref is for head $got, this event is for $WANT (the PR moved or this is a stale re-run; the newest run covers the current head)"; exit 1; }
       - name: Install the Python packages the rig tools and the upgrade suite import
-        if: needs.clean.outputs.diffrig == 'true' || needs.clean.outputs.upgrade == 'true'
+        if: needs.clean.outputs.diffrig == '1' || needs.clean.outputs.upgrade == '1'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q python3-numpy python3-cryptography liblzfse1
       - name: Rig tools
-        if: needs.clean.outputs.diffrig == 'true'
+        if: needs.clean.outputs.diffrig == '1'
         run: |
           python3 -m py_compile tools/diffrig/compare.py
           python3 -I tools/diffrig/compare.py --self-test
@@ -157,7 +158,7 @@ jobs:
           python3 -I tools/diffrig/aidgate/test_attest.py
           python3 -I tools/diffrig/voicing/rig.py --self-test
       - name: Session side (wiring derivation, self-check verdicts, helper)
-        if: needs.clean.outputs.session == 'true'
+        if: needs.clean.outputs.session == '1'
         run: |
           python3 -I packaging/session/gen.py --check
           python3 -I packaging/session/test_wiring.py
@@ -165,5 +166,5 @@ jobs:
           python3 -I packaging/session/test_provision.py
           python3 -I packaging/session/test_verify.py
       - name: aurora-speaker-upgrade (AEA range port vs the Go reference vectors)
-        if: needs.clean.outputs.upgrade == 'true'
+        if: needs.clean.outputs.upgrade == '1'
         run: python3 -I -m unittest discover -s packaging/upgrade/tests -v
