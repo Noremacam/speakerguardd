@@ -42,11 +42,11 @@ class FillRouting(unittest.TestCase):
             result = json.loads(output.getvalue())
             if short:
                 self.assertEqual(result["lsm2_fill"], "needed, not present")
-                self.assertIn("pinned build", result["lsm2_fill_next"])
+                self.assertIn("pinned restore image", result["lsm2_fill_next"])
             else:
                 self.assertEqual(result["lsm2_fill"], "not required")
 
-    def test_acquire_and_check_refuse_a_short_bundle_without_a_readback(self):
+    def test_acquire_and_check_refuse_a_short_bundle_without_ipsw_fill(self):
         with tempfile.TemporaryDirectory() as scratch:
             a = types.SimpleNamespace(chosen="unused", installer_dirs=[], scratch=scratch, ipsw=None,
                                       adt=None, json=None)
@@ -59,10 +59,9 @@ class FillRouting(unittest.TestCase):
                  mock.patch.object(up, "say") as say:
                 with self.assertRaises(up.Refused) as error:
                     up.acquire(identity, a)
-                self.assertIn("parameter readback", str(error.exception))
-                self.assertIn("has none", str(error.exception))
+                self.assertIn("no IPSW lsm2 parameter fill", str(error.exception))
                 self.assertEqual(up.cmd_check(a), up.EXIT_REFUSED)
-                self.assertTrue(any("readback" in str(c) for c in say.call_args_list))
+                self.assertTrue(any("IPSW lsm2" in str(c) for c in say.call_args_list))
 
 
 class LinuxFillProvider(unittest.TestCase):
@@ -83,10 +82,13 @@ class LinuxFillProvider(unittest.TestCase):
 
         return fill_provider.CallableFillProvider(read_params, name="ipsw")
 
-    def test_default_provider_is_unavailable_until_wired(self):
-        self.assertFalse(fill_provider.has_linux_provider())
+    def test_default_provider_is_ipsw_linux_provider(self):
+        self.assertTrue(fill_provider.has_linux_provider())
+        self.assertIsInstance(fill_provider.default_provider(), fill_provider.IpswFillProvider)
+        self.assertFalse(fill_provider.has_linux_provider(fill_provider.UnavailableFillProvider()))
         with self.assertRaises(fill_provider.FillUnavailable):
-            fill_provider.derive(old_bundle(True), "/tmp/AudioDSP", self.COMP)
+            fill_provider.derive(old_bundle(True), "/tmp/AudioDSP", self.COMP,
+                                 provider=fill_provider.UnavailableFillProvider())
 
     def test_full_preset_skips_provider(self):
         called = []
@@ -123,15 +125,13 @@ class LinuxFillProvider(unittest.TestCase):
                  mock.patch.object(up.collect, "stage", return_value=1), \
                  mock.patch.object(up.collect, "collect", return_value=(b, "26B123")), \
                  mock.patch.object(up.collect, "component_sha256", return_value=self.COMP), \
-                 mock.patch.object(up.unit, "installer_fill_build", side_effect=AssertionError("must not read installer build")), \
-                 mock.patch.object(up.unit, "installer_fill", side_effect=AssertionError("must not read installer fill")), \
                  mock.patch.object(up, "say"):
                 out, prov = up.acquire(ident, a)
             self.assertNotIn("preferred_build", osys.call_args.kwargs)
             self.assertIn(collect.lsm2_fill.NAME, out)
             self.assertEqual(prov["lsm2_fill_from"], "ipsw")
 
-    def test_provider_error_refuses_without_falling_back_to_installer(self):
+    def test_provider_error_refuses(self):
         b = old_bundle(True)
         bad = fill_provider.CallableFillProvider(lambda *a: (_ for _ in ()).throw(fill_provider.FillError("bad table")))
         with tempfile.TemporaryDirectory() as d:
@@ -144,7 +144,6 @@ class LinuxFillProvider(unittest.TestCase):
                  mock.patch.object(up.collect, "stage", return_value=1), \
                  mock.patch.object(up.collect, "collect", return_value=(b, "26B123")), \
                  mock.patch.object(up.collect, "component_sha256", return_value=self.COMP), \
-                 mock.patch.object(up.unit, "installer_fill", side_effect=AssertionError("must not fall back")), \
                  mock.patch.object(up, "say"):
                 with self.assertRaises(up.Refused) as err:
                     up.acquire(ident, a)

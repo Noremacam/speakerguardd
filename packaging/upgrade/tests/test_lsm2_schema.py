@@ -272,17 +272,41 @@ class StructuralSchemaExtractor(unittest.TestCase):
                              use_auth=True, multi_start=True, **kw)
         return _universal([(0x01000007, 3, s_x64), (0x0100000C, 2, s_arm)])
 
-    def test_universal_two_slice_extraction(self):
+    def test_universal_two_slice_extraction_and_ipsw_provider_e2e(self):
         img = self._two_slice_binary()
         schema = lsm2_schema.extract(img)
         self.assertEqual(set(schema.keys()), lsm2_schema.ADMITTED_IDS)
         self.assertEqual(len(schema), 1326)
         self.assertEqual(schema[0][0], "p_0")
+
+        # End-to-end IpswFillProvider on a synthetic short preset (missing 58 base IDs + 1 append ID).
+        ids = sorted(lsm2_fill.base_ids())[58:] + [21512]
+        saved_bits = {pid: struct.unpack("<I", struct.pack("<f", 0.25))[0] for pid in ids}
+        state = struct.pack(">III", 0, 0, len(ids)) + b"".join(struct.pack(">II", i, saved_bits[i]) for i in ids)
+        strip = {"strips": [{"effects": [{"unit": {"subtype": lsm2_fill.SUBTYPE}, "aupreset": {"data": state}}]}]}
+        bundle = {
+            "AID901/DSP/Strips/generated.austrip": plistlib.dumps(strip),
+            audio_tuning.MANIFEST: audio_tuning.encode_manifest({"aid": "AID901", "macos_build": "26B123",
+                                                                 "unit_id": "u" * 64}),
+        }
+        comp_sha = hashlib.sha256(img).hexdigest()
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "AudioDSP")
             with open(p, "wb") as f:
                 f.write(img)
-            self.assertEqual(lsm2_schema.read(p), schema)
+            fill_bytes = fill_provider.derive(bundle, p, comp_sha)
+        attached = collect.attach_fill(bundle, fill_bytes, comp_sha)
+        obj = json.loads(attached[lsm2_fill.NAME])
+        cap = obj["presets"][0]
+        self.assertEqual(cap["unit_version"], 0)
+        self.assertEqual(cap["component_sha256"], comp_sha)
+        self.assertEqual(cap["fill_ids"], sorted(lsm2_fill.base_ids())[:58])
+        by_id = {r["id"]: r["bits"] for r in cap["published"]}
+        # Missing base IDs take AudioDSP defaults; carried saved IDs keep saved words.
+        for pid in cap["fill_ids"]:
+            self.assertEqual(by_id[pid], schema[pid][1])
+        for pid in ids:
+            self.assertEqual(by_id[pid], saved_bits[pid])
 
     def test_discovery_invariant_to_labels_scalars_and_relocation(self):
         img = self._two_slice_binary(

@@ -14,8 +14,10 @@ with this Mac's own tuning.
    safety stack's), read by HTTP ranges (ipsw.py). Never from an installed
    macOS, an older bundle or another build; no restore image, no bundle.
    Only this unit's own values come from the Mac (unit.py: the ADT, the
-   boot chain's speaker ID, and the speaker ID and lsm2 readback of this
-   unit's installer bundle when they fit). Nothing is guessed.
+   boot chain's speaker ID, and this unit's installer speaker ID fallback
+   when the boot chain lacks one). Short lsm2 presets are filled on Linux
+   directly from the pinned restore image's AudioDSP component. Nothing is
+   guessed.
 2. It is stored root-only in /var/lib/aurora-speaker-upgrade (0700), never
    packaged or sent anywhere.
 3. speakerguardd v2 compiles it and its self-check proves it, silently.
@@ -46,7 +48,7 @@ import tempfile
 import time
 import urllib.error
 
-from . import collect, fill_provider, ipsw, unit
+from . import collect, fill_provider, ipsw, lsm2_schema, unit
 from .asahi_firmware import aea_ro, apfs_ro
 from .asahi_firmware import audio_tuning
 
@@ -182,19 +184,8 @@ def from_ipsw(identity, a, spid, known, scratch):
     # connects only after login), a timeout or a server error is Retry, which
     # leaves no refusal record, so the next boot tries again.
     provider = getattr(a, "fill_provider", None)
-    if fill_provider.has_linux_provider(provider):
-        preferred = None
-    else:
-        try:
-            pinned_builds = [b for b, _ in ipsw.pin()[1]]
-        except ipsw.IpswError:
-            pinned_builds = None
-        preferred = unit.installer_fill_build(identity, f"AID{identity.acoustic}",
-                                              getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES),
-                                              pinned_builds=pinned_builds)
     try:
-        kw = {"preferred_build": preferred} if preferred else {}
-        vol, rng, build, url = ipsw.open_system(identity.board, url=a.ipsw, **kw)
+        vol, rng, build, url = ipsw.open_system(identity.board, url=a.ipsw)
     except ipsw.IpswUnavailable as e:
         raise Unreachable(f"the pinned restore image cannot be read now: {e}") from None
     except ipsw.IpswError as e:
@@ -219,8 +210,6 @@ def from_ipsw(identity, a, spid, known, scratch):
     if collect.lsm2_fill.needs_fill(b):
         try:
             derived = fill_provider.derive(b, collect.audiodsp_path(st), component, provider=provider)
-        except fill_provider.FillUnavailable:
-            derived = None
         except fill_provider.FillError as e:
             raise collect.CollectError(f"Linux lsm2 fill derivation failed: {e}") from None
         if derived is not None:
@@ -231,23 +220,14 @@ def from_ipsw(identity, a, spid, known, scratch):
     return b, prov, component
 
 
-def with_fill(identity, b, component, dirs, fill_from=None):
-    """b with this unit's lsm2 fill when its short presets need one:
-    keeps a Linux IPSW-derived fill already attached in from_ipsw(), otherwise
-    falls back to the legacy installer readback until readback removal lands."""
+def require_fill(b, fill_from=None):
+    """Verify short lsm2 presets carry their IPSW-derived fill; refuse without
+    reading any macOS or installer readback."""
     m = json.loads(b[audio_tuning.MANIFEST])
     if not collect.lsm2_fill.needs_fill(b) or m.get("lsm2_param_fill") is not None:
         return b, fill_from
-    reasons = []
-    for d, fill in unit.installer_fill(identity, m.get("aid"), dirs):
-        try:
-            return collect.attach_fill(b, fill, component), d
-        except collect.CollectError as e:
-            reasons.append(f"{d}: {e}")
-    raise Refused(f"{m.get('aid')} has short lsm2 presets, which need the parameter readback the installer "
-                  f"takes on this Mac's macOS {m.get('macos_build')} from the same files; "
-                  + ("; ".join(reasons) if reasons else "this unit's installer bundle has none")
-                  + ". The speakers stay as they are")
+    raise Refused(f"{m.get('aid')} has short lsm2 presets and no IPSW lsm2 parameter fill was derived "
+                  f"from the pinned macOS {m.get('macos_build')} restore image. The speakers stay as they are")
 
 
 # A write or open failing on this Mac (the staging directory on /run is full,
@@ -301,7 +281,7 @@ def acquire(identity, a):
     if dropped:
         say(f"the bundle carries {', '.join(dropped)}, which this speakerguardd does not read yet; "
             "it is stored without it")
-    b, fill_from = with_fill(identity, b, component, a.installer_dirs, fill_from=prov.get("lsm2_fill_from"))
+    b, fill_from = require_fill(b, fill_from=prov.get("lsm2_fill_from"))
     m = json.loads(b[audio_tuning.MANIFEST])
     if m.get("unit_id") != identity.unit:
         raise Refused("the bundle does not name this unit")
@@ -957,8 +937,8 @@ def refusal_key(identity):
             if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{16}", fingerprint):
                 h.update(f"audio\0{fingerprint}\0".encode())
     for p in [os.path.abspath(__file__), os.path.abspath(collect.__file__),
-              os.path.abspath(fill_provider.__file__), tool("speakerguardd-provision"), selfcheck_tool,
-              *PARITY, GATE, ipsw.CATALOG]:
+              os.path.abspath(fill_provider.__file__), os.path.abspath(lsm2_schema.__file__),
+              tool("speakerguardd-provision"), selfcheck_tool, *PARITY, GATE, ipsw.CATALOG]:
         try:
             with open(p or "", "rb") as f:
                 h.update(hashlib.sha256(f.read()).digest())
@@ -1056,7 +1036,7 @@ def cmd_status(a):
     fill_needed = bool(b) and collect.lsm2_fill.needs_fill(b) and m.get("lsm2_param_fill") is None
     print(json.dumps({"lsm2_fill": "needed, not present" if fill_needed
                       else "present" if m.get("lsm2_param_fill") is not None else "not required",
-                      "lsm2_fill_next": "the installer's readback on this Mac's macOS, from the pinned build"
+                      "lsm2_fill_next": "run 'sudo aurora-speaker-upgrade run --force' to derive the fill from the pinned restore image"
                       if fill_needed else None,
                       "lsm2_fill_source": st.get("lsm2_fill_from"),
                       "kernel_interface": mode, "switched": bool(st.get("switched")),
