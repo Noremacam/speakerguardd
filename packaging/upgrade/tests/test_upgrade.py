@@ -425,7 +425,7 @@ class BootRefusalRecord(unittest.TestCase):
         up._cmd_run = fake_run
         collect.Identity = lambda adt=None: types.SimpleNamespace(unit="u1")
         self.key = "k1"
-        up.refusal_key = lambda identity: test.key
+        up.refusal_key = lambda identity, *_: test.key
         up.Store.ensure = lambda self: os.makedirs(self.root, mode=0o700, exist_ok=True)
         self.a = lambda boot: types.SimpleNamespace(store=self.dir, adt=None, at_boot=boot)
 
@@ -481,6 +481,42 @@ class BootRefusalRecord(unittest.TestCase):
             result.stdout = "fedcba0987654321\n"
             self.result = "pass"
             self.assertEqual(up.cmd_run(self.a(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 2)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "refused.json")))
+
+    def test_tuning_arrival_retries_a_refusal_at_boot(self):
+        import tempfile, types
+        up = self.up
+        real_key = self.saved[2]
+        with tempfile.TemporaryDirectory() as vendor_dir, tempfile.TemporaryDirectory() as store_bundle:
+            ident = types.SimpleNamespace(unit="u1")
+            k_empty = real_key(ident, [vendor_dir], store_bundle)
+            manifest = os.path.join(vendor_dir, up.audio_tuning.MANIFEST)
+            with open(manifest, "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            k_vendor = real_key(ident, [vendor_dir], store_bundle)
+            self.assertNotEqual(k_empty, k_vendor)
+            with open(manifest, "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26C1"}')
+            k_updated = real_key(ident, [vendor_dir], store_bundle)
+            self.assertNotEqual(k_vendor, k_updated)
+            with open(os.path.join(store_bundle, up.audio_tuning.MANIFEST), "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            self.assertNotEqual(k_updated, real_key(ident, [vendor_dir], store_bundle))
+
+        up.refusal_key = real_key
+        with tempfile.TemporaryDirectory() as vendor_dir:
+            args = lambda boot: types.SimpleNamespace(
+                store=self.dir, adt=None, at_boot=boot, installer_dirs=[vendor_dir]
+            )
+            with self.assertRaises(up.Refused):
+                up.cmd_run(args(True))
+            self.assertEqual(up.cmd_run(args(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 1)
+            with open(os.path.join(vendor_dir, up.audio_tuning.MANIFEST), "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            self.result = "pass"
+            self.assertEqual(up.cmd_run(args(True)), up.EXIT_OK)
             self.assertEqual(self.calls, 2)
             self.assertFalse(os.path.exists(os.path.join(self.dir, "refused.json")))
 
