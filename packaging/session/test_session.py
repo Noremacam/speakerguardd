@@ -1046,6 +1046,38 @@ class Generated(unittest.TestCase):
                 self.assertNotIn("node.link-group", hold)
                 self.assertNotIn("api.alsa", hold)
 
+    def test_the_speaker_graph_runs_on_a_dedicated_rt_data_loop(self):
+        # Full-duplex calls run the built-in microphone filter-chain on
+        # data-loop.0 alongside the 512-frame speaker protection graph.
+        # Isolating every node of the speaker graph onto a dedicated RT loop
+        # (class sgv2.speakers) keeps non-speaker nodes on data-loop.0
+        # (class data.rt) from blocking the speaker period deadline.
+        for m in gen.machines():
+            c, w = voiced(m)
+            n = gen.names(m)
+            for pre in (False, True):
+                text = gen.pipewire_conf(m, c, w, voicing_pre=pre)
+                self.assertIn("context.data-loops = [", text)
+                self.assertIn("loop.class   = data.rt", text)
+                self.assertIn("thread.name  = data-loop.0", text)
+                self.assertIn(f"loop.class   = {gen.SPEAKER_LOOP_CLASS}", text)
+                self.assertIn(f"thread.name  = {gen.SPEAKER_LOOP_NAME}", text)
+                node_names = [n["speaker"], n["hold"], n["protect"], n["protect_out"]]
+                if c["sense"]:
+                    node_names.append(n["sense"])
+                if pre:
+                    node_names.extend([f"sgv2.voicing.{m}", f"sgv2.voicing.{m}.out"])
+                for node in node_names:
+                    block = text.split(f'"{node}"', 1)[1].split("}", 1)[0]
+                    self.assertIn(f'"{gen.SPEAKER_LOOP_NAME}"', block, (m, pre, node))
+                    self.assertIn(f'"{gen.SPEAKER_LOOP_CLASS}"', block, (m, pre, node))
+            d = gen.mic_machine(m)
+            if d is not None:
+                mic = gen.mic_pipewire_conf(d)
+                self.assertNotIn("context.data-loops", mic, m)
+                self.assertNotIn(gen.SPEAKER_LOOP_NAME, mic, m)
+                self.assertNotIn(gen.SPEAKER_LOOP_CLASS, mic, m)
+
     def test_generated_files_are_current(self):
         import subprocess
         import sys
