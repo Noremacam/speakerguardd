@@ -538,7 +538,7 @@ fn main() {
     let bundle = match (&a.tunings_root, a.aid, &a.path) {
         (Some(root), Some(aid), None) => Bundle::from_tunings_root(root, aid),
         (None, None, Some(p)) => Bundle::open(p),
-        (None, None, None) => Bundle::discover(),
+        (None, None, None) => default_bundle(),
         _ => usage(),
     };
     if a.cmd == "identify" {
@@ -785,4 +785,22 @@ fn mic_compile(bundle: aurora_speaker_tuning::Result<Bundle>, a: &Args) -> ! {
             exit(1)
         }
     }
+}
+
+/// The runtime tree the vendor-firmware unit unpacks from the ESP at boot.
+/// Arch (and any distro that does not copy vendor firmware into
+/// /lib/firmware) has the installer's bundle only here; the upgrader
+/// already searches it (aurora_speaker_upgrade/unit.py INSTALLER_BUNDLES).
+const RUNTIME_VENDOR_DIR: &str = "/run/aurora-firmware/vendorfw/apple/audio-tuning";
+
+/// The default search, in the upgrader's order: /lib/firmware, then the
+/// runtime vendor firmware tree, then the ESP archive (Bundle::discover).
+fn default_bundle() -> aurora_speaker_tuning::Result<Bundle> {
+    let lib = std::path::Path::new(aurora_speaker_tuning::VENDOR_DIR);
+    let run = std::path::Path::new(RUNTIME_VENDOR_DIR);
+    let name = aurora_speaker_tuning::manifest::NAME;
+    if !lib.join(name).exists() && run.join(name).exists() {
+        return Bundle::from_dir(run);
+    }
+    Bundle::discover()
 }
