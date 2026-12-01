@@ -919,8 +919,8 @@ def _cmd_run(a):
     return EXIT_OK
 
 
-def refusal_key(identity):
-    """Bind a refusal to the running audio stack and what judged it."""
+def refusal_key(identity, installer_dirs=collect.INSTALLER_BUNDLES, store_bundle=None):
+    """Bind a refusal to the running audio stack, installed tuning manifests, and what judged it."""
     h = hashlib.sha256()
     h.update(f"{identity.unit}\0{os.uname().release}\0".encode())
     # Stage 2 can replace the live speaker DTB without changing uname.
@@ -936,9 +936,13 @@ def refusal_key(identity):
             fingerprint = result.stdout.strip()
             if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{16}", fingerprint):
                 h.update(f"audio\0{fingerprint}\0".encode())
-    for p in [os.path.abspath(__file__), os.path.abspath(collect.__file__),
-              os.path.abspath(fill_provider.__file__), os.path.abspath(lsm2_schema.__file__),
-              tool("speakerguardd-provision"), selfcheck_tool, *PARITY, GATE, ipsw.CATALOG]:
+    paths = [os.path.abspath(__file__), os.path.abspath(collect.__file__),
+             os.path.abspath(fill_provider.__file__), os.path.abspath(lsm2_schema.__file__),
+             tool("speakerguardd-provision"), selfcheck_tool, *PARITY, GATE, ipsw.CATALOG]
+    paths.extend(os.path.join(d, audio_tuning.MANIFEST) for d in (installer_dirs or ()))
+    if store_bundle:
+        paths.append(os.path.join(store_bundle, audio_tuning.MANIFEST))
+    for p in paths:
         try:
             with open(p or "", "rb") as f:
                 h.update(hashlib.sha256(f.read()).digest())
@@ -957,7 +961,7 @@ def cmd_run(a):
     store = Store(a.store)
     identity = collect.Identity(a.adt)
     record = os.path.join(store.root, "refused.json")
-    key = refusal_key(identity)
+    key = refusal_key(identity, getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES), store.bundle)
     if getattr(a, "at_boot", False):
         try:
             with open(record) as f:
