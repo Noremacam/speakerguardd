@@ -69,6 +69,131 @@ class OwnerSenseWrites(unittest.TestCase):
             sgsc.switch_set(ctl, "Left Tweeter ISENSE Switch", "off")
 
 
+class MuxAndFirstGrant(unittest.TestCase):
+    """A kernel that saw another file write "Speaker Playback Mux" since its
+    last grant decision refuses the next grant once (EBUSY). The check routes
+    the mux on its own file, holds it there, and asks once more; the stream
+    starts only under the grant."""
+
+    MUX = "Speaker Playback Mux"
+
+    class Ctl:
+        def __init__(self, errors):
+            self.errors, self.writes = list(errors), []
+
+        def write(self, v, name="Speaker Protection"):
+            self.writes.append(v)
+            e = self.errors.pop(0) if self.errors else 0
+            if e:
+                raise OSError(e, os.strerror(e))
+
+    def test_one_refusal_before_the_first_grant_is_asked_again(self):
+        ctl = self.Ctl([sgsc.errno.EBUSY])
+        lease = sgsc.Lease(ctl)
+        lease.start()
+        try:
+            self.assertTrue(lease.wait_granted(timeout=2.0))
+        finally:
+            lease.stop_ev.set()
+            lease.join(2.0)
+        self.assertIsNone(lease.err)
+        self.assertGreaterEqual(len(ctl.writes), 2)
+
+    def test_a_second_refusal_grants_nothing(self):
+        lease = sgsc.Lease(self.Ctl([sgsc.errno.EBUSY, sgsc.errno.EBUSY]))
+        lease.start()
+        self.assertFalse(lease.wait_granted(timeout=2.0))
+        lease.join(2.0)
+        self.assertEqual(lease.err.errno, sgsc.errno.EBUSY)
+
+    def test_a_refusal_under_the_grant_ends_the_lease(self):
+        lease = sgsc.Lease(self.Ctl([0, sgsc.errno.EBUSY]))
+        lease.start()
+        lease.join(2.0)
+        self.assertFalse(lease.is_alive())
+        self.assertTrue(lease.granted.is_set())
+        self.assertEqual(lease.err.errno, sgsc.errno.EBUSY)
+
+    def test_the_mux_is_held_on_the_owners_file(self):
+        ctl = object.__new__(sgsc.Control)
+        ctl.fd = 73
+        with mock.patch.object(sgsc.fcntl, "ioctl") as ioctl:
+            ctl.hold(self.MUX)
+            self.assertEqual(ioctl.call_args.args, (73, sgsc._ELEM_LOCK, ctl._id(self.MUX)))
+            ioctl.side_effect = OSError(sgsc.errno.EBUSY, "busy")
+            with self.assertRaisesRegex(wiring.Refused, "locked by another file"):
+                ctl.hold(self.MUX)
+
+    def test_the_stream_waits_for_the_grant(self):
+        class Lease:
+            err = OSError(sgsc.errno.EBUSY, "busy")
+
+            def __init__(self, ctl):
+                pass
+
+            def start(self):
+                pass
+
+            def wait_granted(self):
+                return False
+
+        st = sgsc.Streams(None, "AppleJ413", 1, 2, 4, 48000)
+        with mock.patch.object(sgsc, "Lease", Lease), \
+                mock.patch.object(sgsc.subprocess, "Popen"), \
+                mock.patch.object(sgsc.threading, "Thread"), \
+                mock.patch.object(st, "_owned", return_value=True), \
+                mock.patch.object(st, "_check_sense_params", create=True), \
+                mock.patch.object(st, "_play") as play:
+            with self.assertRaisesRegex(wiring.Refused, "granted the self-check nothing"):
+                st.start(1)
+        play.assert_not_called()
+
+    def test_the_check_routes_the_mux_on_its_own_file(self):
+        import tempfile
+        import types
+        from contextlib import ExitStack
+        calls = []
+        mux = self.MUX
+
+        class Control:
+            def __init__(self, idx, switch=False):
+                calls.append(("own",))
+
+            def hold(self, name):
+                calls.append(("hold", name))
+
+            def write(self, v, name="Speaker Protection"):
+                calls.append(("write", name, v))
+
+            def close(self):
+                calls.append(("close",))
+
+        def amixer(card, *args):
+            calls.append(("amixer", *args))
+            return types.SimpleNamespace(returncode=0, stdout=(
+                f"numid=7,iface=MIXER,name='{mux}'\n  ; type=ENUMERATED,access=rw------,values=1,items=2\n"
+                "  ; Item #0 'Primary'\n  ; Item #1 'Secondary'\n  : values=0\n"))
+
+        def check_sense(ctl, *args):
+            calls.append(("sense",))
+            return [], "S24_LE"
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            patches = {
+                "pcm_ids": lambda idx: {("Secondary", "p"): 1, ("Speaker Sense", "c"): 2},
+                "pcm_state": lambda *args: "closed", "check_registers": lambda w: ([], {}),
+                "Control": Control, "amixer": amixer, "check_sense": check_sense,
+                "format_errors": lambda *args: [], "MARKER": os.path.join(tmp, "active"),
+            }
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(sgsc, name, value))
+            self.assertEqual(sgsc.active(1, "AppleJ413", {"sense": True}, {}), [])
+        # held and routed on the owner's file before the grant; the old route
+        # back only once that file (and its lock) is closed
+        self.assertEqual(calls, [("own",), ("amixer", "cget", f"name={mux}"), ("hold", mux), ("write", mux, 1),
+                                 ("sense",), ("close",), ("amixer", "-q", "cset", f"name={mux}", "0")])
+
+
 class Derivation(unittest.TestCase):
     def test_every_fixture_derives(self):
         for m in gen.machines():

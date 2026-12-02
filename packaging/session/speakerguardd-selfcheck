@@ -65,8 +65,10 @@ directory), so the two units never overlap.
    The kernel admits the stream only under a grant, so the check takes
    "Speaker Protection" itself: one grant, renewed as a 50 ms lease only
    while its own zero-sample stream owns the speaker PCM, for the whole
-   switch test (the kernel logs one grant and one release). It keeps the
-   PCMs to itself and tells the session helper not to link
+   switch test (the kernel logs one grant and one release). It locks
+   "Speaker Playback Mux" on that same file and routes it there, so no
+   other file can re-route during the test. It keeps the PCMs to itself
+   and tells the session helper not to link
    (/run/speakerguardd-selfcheck/active).
 4. **Bind** the result to the board, the kernel release, the parameter
    blob's SHA-256 and the wiring hash, in /var/lib/speakerguardd/selfcheck.bind
@@ -287,6 +289,16 @@ class Control:
         struct.pack_into("q", buf, 72, v)
         fcntl.ioctl(self.fd, _ELEM_WRITE, buf)
 
+    def hold(self, name):
+        """Lock `name` on this file until it closes: no other file can write
+        it, and this file's own writes still go through."""
+        try:
+            fcntl.ioctl(self.fd, _ELEM_LOCK, self._id(name))
+        except OSError as e:
+            if e.errno == errno.EBUSY:
+                raise wiring.Refused(f"{name!r} is locked by another file")
+            raise wiring.Refused(f"locking {name!r}: {e}")
+
     def close(self):
         # closing the owner's file withdraws any grant at once
         try:
@@ -319,27 +331,48 @@ def lease_interface(card, switch=False):
 
 class Lease(threading.Thread):
     """Renews a LEASE_MS grant every TICK_S until stopped. A lapse (the
-    kernel's -ETIMEDOUT) is recorded and the run it spans is void."""
+    kernel's -ETIMEDOUT) is recorded and the run it spans is void.
+
+    A kernel that saw another file write "Speaker Playback Mux" since its
+    last grant decision refuses the next grant once with EBUSY (the seat's
+    UCM, provisioning or an earlier check may have set it). The check holds
+    the mux on its own file from before the first grant, so the route is
+    still the one it set: it asks once more. Any other refusal ends the
+    lease. `granted` is set on the first grant."""
 
     def __init__(self, ctl):
         super().__init__(daemon=True)
         self.ctl, self.stop_ev, self.lapsed, self.err = ctl, threading.Event(), False, None
+        self.granted = threading.Event()
 
     def run(self):
         try:
             os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(50))
         except (OSError, AttributeError):
             pass
+        refused = False
         while not self.stop_ev.is_set():
             try:
                 self.ctl.write(LEASE_MS)
+                self.granted.set()
             except OSError as e:
                 if e.errno == errno.ETIMEDOUT:
                     self.lapsed = True
+                elif e.errno == errno.EBUSY and not self.granted.is_set() and not refused:
+                    refused = True
                 else:
                     self.err = e
                     return
             self.stop_ev.wait(TICK_S)
+
+    def wait_granted(self, timeout=1.0):
+        """True once the kernel granted; False if the lease ended or
+        `timeout` s passed without a grant."""
+        deadline = time.monotonic() + timeout
+        while not self.granted.wait(TICK_S):
+            if self.err is not None or not self.is_alive() or time.monotonic() >= deadline:
+                return self.granted.is_set()
+        return True
 
     def end(self):
         self.stop_ev.set()
@@ -623,6 +656,9 @@ class Streams:
         self.lease = Lease(self.ctl)
         self.lease.start()
         log("holding \"Speaker Protection\" for the silent switch test (zero samples only)")
+        # The kernel refuses a start before the grant: the stream waits for it.
+        if not self.lease.wait_granted():
+            raise wiring.Refused(f"the kernel granted the self-check nothing ({self.lease.err or 'no grant within 1 s'})")
         last = None
         for fmt in [self.fmt] if self.fmt else ["S24_LE", "S32_LE", "S16_LE"]:
             self.play = self._play(fmt)
@@ -1255,7 +1291,18 @@ def active(idx, card, w, report, args=None):
         if r.returncode == 0:
             m = re.search(r": values=(\d+)", r.stdout)
             old_mux = m.group(1) if m else None
-            amixer(card, "-q", "cset", f"name={mux}", "Secondary")
+            item = re.search(r"; Item #(\d+) 'Secondary'", r.stdout)
+            if not item:
+                raise wiring.Refused(f"{mux!r} has no 'Secondary' item")
+            # Locked and routed on the owner's file: a re-route by another
+            # file would refuse the next grant (the kernel cannot tell it
+            # from one between a route check and a grant), and none can
+            # land during the test. Closing the file unlocks it.
+            ctl.hold(mux)
+            try:
+                ctl.write(int(item.group(1)), name=mux)
+            except OSError as e:
+                raise wiring.Refused(f"routing {mux!r} to Secondary: {e}")
         runs = {}
         report["runs"] = runs
         sense_errs, fmt = check_sense(ctl, idx, card, (spk, sense), w, runs, pcm_widths(report.get("machine")))
