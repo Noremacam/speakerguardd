@@ -53,8 +53,8 @@ manual step, before the self-check and the supervisor start.
    plugin takes (/var/lib/speakerguardd/mic.bind). Only when the compiler
    carried the whole design and the packaged plugin runs the blob is it
    published (/run/speakerguardd/mic.bin) and the microphone graph written
-   (/run/speakerguardd-graph/mic): the processed "Built-in Microphone"
-   source, the raw array below it, and no WirePlumber node on the array's
+   (/run/speakerguardd-graph/mic): the processed "<Mac> Microphone"
+   source ("MacBook Air Microphone"), the raw array as an internal node, and no WirePlumber node on the array's
    PCM, so the distribution's own microphone filter is not created beside
    it. Anything else removes the blob and those files, the distribution's
    microphone graph stays as it is, and the journal says why
@@ -883,7 +883,7 @@ def mic_step(args, p):
         log(f"microphone: writing the record: {e}")
     if rec["result"] == "pass":
         log(f"microphone: provisioned {rec['board']}: blob {rec['mic_sha256'][:12]} ({'compiled' if rec['compiled'] else 'bound'}), "
-            f"card {rec['card']}, seat user {rec['seat_user']}; \"Built-in Microphone\" is speakerguardd's at the next session start")
+            f"card {rec['card']}, seat user {rec['seat_user']}; the built-in microphone source is speakerguardd's at the next session start")
     else:
         log(f"microphone: {rec['result']} on {rec['board']}; the distribution's microphone graph stays in use "
             "(the speakers are not affected):")
@@ -995,7 +995,8 @@ def spatial_step(args, p):
             pw_file = os.path.join(pw_dir, gen.SPATIAL_PIPEWIRE.format(key))
             unlink(p.spatial_state)
             write_atomic(p.spatial_published, data)
-            write_atomic(pw_file, gen.spatial_pipewire_conf(key, model, 48000, f"the device tree of {board}"))
+            family = wiring.family_name(hw.get("machine_model"), hw.get("model"))
+            write_atomic(pw_file, gen.spatial_pipewire_conf(key, model, 48000, f"the device tree of {board}", family=family))
             uid = conf.get("SGV2_UID") or str(pwd.getpwnam(conf["SGV2_USER"]).pw_uid)
             write_atomic(p.spatial_state, f"result=pass\nuser={conf['SGV2_USER']}\nuid={uid}\nsha256={sha}\npipewire={os.path.basename(pw_file)}\n")
             rec.update(result="pass", sha256=sha, detail="provisioned 7.1.4 spatial sink")

@@ -506,6 +506,7 @@ def read_dt(root="/proc/device-tree", sysfs="/sys/bus/i2c/devices"):
     also have a jack-only macaudio card)."""
     root = os.path.realpath(root)
     compatible = _strs(_read(os.path.join(root, "compatible")))
+    machine_model = _str(_read(os.path.join(root, "model"))) if os.path.exists(os.path.join(root, "model")) else None
     phandles = _phandles(root)
     found = []
     for d in sorted(os.listdir(root)):
@@ -530,8 +531,29 @@ def read_dt(root="/proc/device-tree", sysfs="/sys/bus/i2c/devices"):
         "sound": os.path.relpath(snd, root),
         "sound_compatible": _strs(_read(os.path.join(snd, "compatible"))),
         "model": _str(_read(model)) if os.path.exists(model) else None,
+        "machine_model": machine_model,
         "links": links,
     }
+
+
+_MODEL_FAMILY = re.compile(r"^Apple\s+([^(]+?)\s*(?:\(.*)?$")
+_BOARD_WORD = re.compile(r"^[A-Z]\d{3}[A-Za-z]*$")
+
+
+def family_name(machine_model=None, model=None):
+    """The name of the Mac as macOS puts it in its device names ("MacBook
+    Air" in "MacBook Air Speakers" and "MacBook Air Microphone"): the root
+    device tree's model without "Apple" and the variant in parentheses
+    ("Apple MacBook Air (13-inch, M2, 2022)"). Without one, a card model
+    or AOP machine kind with any trailing board word dropped ("MacBook Air
+    J413", "MacBook Air"). None when neither names the Mac."""
+    m = _MODEL_FAMILY.match((machine_model or "").strip())
+    if m:
+        return m.group(1)
+    words = (model or "").split()
+    while words and _BOARD_WORD.match(words[-1]):
+        words.pop()
+    return " ".join(words) or None
 
 
 def board_of(compatible):
@@ -989,6 +1011,7 @@ def describe(hw, w, live=None):
         "board": c["board"].value,
         "card": c["card"].value,
         "name": c["model"].value or c["card"].value,
+        "family": family_name(hw.get("machine_model"), c["model"].value),
         "transport": c["transport"].value,
         "amps": n,
         "sense": s,
@@ -1415,12 +1438,16 @@ def read_mic_dt(root="/proc/device-tree"):
             continue
         names = _strs(_read(os.path.join(d, "dma-names"))) if "dma-names" in files else []
         chassis = _str(_read(os.path.join(d, "apple,chassis-name"))) if "apple,chassis-name" in files else None
-        found.append({"node": os.path.relpath(d, root), "compatible": compatible, "dma_names": names, "chassis": chassis})
+        kind = _str(_read(os.path.join(d, "apple,machine-kind"))) if "apple,machine-kind" in files else None
+        found.append({"node": os.path.relpath(d, root), "compatible": compatible, "dma_names": names, "chassis": chassis,
+                      "kind": kind})
     found = [m for m in found if mic_transport(m)["dma"] in m["dma_names"]]
     if not found:
         return None
     if len(found) != 1:
         raise Refused(f"{len(found)} AOP audio nodes with a microphone array in the device tree (want 1)")
+    model = os.path.join(root, "model")
+    found[0]["machine_model"] = _str(_read(model)) if os.path.exists(model) else None
     return found[0]
 
 
@@ -1451,7 +1478,8 @@ def describe_mic(mic):
     if not 1 <= t["channels"] <= MIC_PLUGIN_MAX:
         raise Refused(f"no microphone plugin takes {t['channels']} channels")
     return {"key": chassis.lower(), "card": f"Apple{chassis}{t['card']}", "dev": t["dev"],
-            "channels": t["channels"], "rate": t["rate"]}
+            "channels": t["channels"], "rate": t["rate"],
+            "family": family_name(mic.get("machine_model"), mic.get("kind"))}
 
 
 def live_mic_pcm(desc, proc="/proc/asound"):
