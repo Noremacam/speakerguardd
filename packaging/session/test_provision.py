@@ -79,6 +79,22 @@ elif cmd == "mic-compile":
     out = sys.argv[sys.argv.index("-o") + 1]
     open(out, "wb").write(blob + u32(zlib.crc32(blob)))
     print("wrote %s (%d bytes): %d microphones" % (out, len(blob) + 4, ctl.get("mic_mics", 3)), file=sys.stderr)
+elif cmd == "spatial-compile":
+    import struct, zlib
+    if ctl.get("spatial_absent"):
+        print("spatial-compile: absent", file=sys.stderr)
+        sys.exit(4)
+    if ctl.get("spatial_refuses"):
+        print("spatial-compile: refused", file=sys.stderr)
+        sys.exit(1)
+    u32 = lambda v: v.to_bytes(4, "little")
+    board = ctl.get("spatial_board", ctl.get("board", "j316s")).encode().ljust(8, b"\0")
+    head = b"SGV2SPT\0" + u32(1) + u32(0) + u32(48000) + u32(12) + board + u32(9) + bytes(32) + u32(480)
+    payload = b"".join(struct.pack("<5d", 0.0, 0.0, 1.0, 1.0, 0.0) for _ in range(12))
+    blob = head + payload
+    out = sys.argv[sys.argv.index("-o") + 1]
+    open(out, "wb").write(blob + u32(zlib.crc32(blob)))
+    print("wrote %s (556 bytes)" % out, file=sys.stderr)
 elif cmd == "dump":
     t = {"protection": {"kind": ctl.get("unit", "spp3")}, "refusals": ctl.get("refusals", [])}
     if ctl.get("lsid"):
@@ -1701,6 +1717,7 @@ class Gate(Base):
                 mock.patch.object(sc, "lv2_shadows", return_value=[]), \
                 mock.patch.object(sc, "blob_rate", return_value=w["rate"]), \
                 mock.patch.object(sc, "find_card", return_value=(0, desc["card"])), \
+                mock.patch.object(sc.wiring, "live_card", return_value=None), \
                 mock.patch.object(sc, "pcm_ids", return_value={("Secondary", "p"): 1}) as pcm:
             self.assertEqual(sc.cmd_run(args), 0)
             self.assertEqual(pcm.call_count, 1)
@@ -1899,8 +1916,8 @@ class Gate(Base):
         # Keyed by the speaker identity the bundle names, not the board: the
         # same board compiles for a proven speaker and fails for one without
         # rows. A graph without LSID needs no row for provisioning (AID21).
-        for aid, lsid, ok in (("AID37", True, True), ("AID42", True, False), ("AID44", True, True),
-                              ("AID21", False, True)):
+        for aid, lsid, ok in (("AID37", True, True), ("AID42", True, True), ("AID49", True, False),
+                              ("AID44", True, True), ("AID21", False, True)):
             with self.subTest(aid=aid):
                 self.board("j713")
                 self.ctl({"board": "j713", "unit": "lsm2", "lsid": lsid, "aid": aid, "warnings": [released] if lsid else []})
@@ -1980,12 +1997,13 @@ class Gate(Base):
                 self.assertTrue(r["board"] and r["what"] and r["evidence"], aid)
                 self.assertLessEqual(set(r["covers"]), set(g["playback_covers"]), aid)
             self.assertTrue(gen.playback_rows(aid, g), aid)
-        # AID12 (J473, atsp), AID21 (J615, spp3) and AID37 (J713, LSID) have
-        # their loud/thermal-ramp rows; AID42 (J813) has none yet.
+        # AID12 (J473, atsp), AID21 (J615, spp3), AID37 (J713, LSID) and
+        # AID42 (J813, LSID) have their loud/thermal-ramp rows; AID49 has none yet.
         self.assertIn("AID12", g["playback_rows"])
         self.assertIn("AID21", g["playback_rows"])
         self.assertIn("AID37", g["playback_rows"])
-        self.assertNotIn("AID42", g["playback_rows"])
+        self.assertIn("AID42", g["playback_rows"])
+        self.assertNotIn("AID49", g["playback_rows"])
 
 
 JACK = b"apple,j616-macaudio-jack\0apple,macaudio\0"
@@ -2329,12 +2347,15 @@ class CardOrder(unittest.TestCase):
         self.assertEqual(gate.kernel_interface(0, self.sysfs, dt=self.dt({})), ("dual", "AppleJ616"))
 
 
-def write_mic_dt(root, chassis="J316", compatible=b"apple,t6000-aop-audio\0apple,aop-audio\0", dma=b"dma\0", status=None):
+def write_mic_dt(root, chassis="J316", compatible=b"apple,t6000-aop-audio\0apple,aop-audio\0", dma=b"dma\0", status=None,
+                 kind="MacBook Pro"):
     """The AOP audio node of a Mac with a microphone array, as the kernel's
     device trees have it (soc/aop@.../audio)."""
     d = os.path.join(root, "soc", "aop@293c00000", "audio")
     os.makedirs(d, exist_ok=True)
     props = {"compatible": compatible, "dma-names": dma, "apple,chassis-name": chassis.encode() + b"\0"}
+    if kind:
+        props["apple,machine-kind"] = kind.encode() + b"\0"
     for k, v in props.items():
         with open(os.path.join(d, k), "wb") as f:
             f.write(v)
@@ -2942,6 +2963,61 @@ class Units(unittest.TestCase):
         # only provisioning writes (systemd loads it before ExecCondition=).
         for u in (sup, chk, ses, swt):
             self.assertIn("EnvironmentFile=-/etc/speakerguardd/speakerguardd.conf", u)
+
+
+class SpatialProvisionTest(Base):
+    def _multi_speaker_dt(self):
+        # Add a second codec phandle to the synthetic DT so amps == 2 (multi-speaker).
+        codec2 = os.path.join(self.dt, "soc", "amp1")
+        os.makedirs(codec2, exist_ok=True)
+        with open(os.path.join(codec2, "compatible"), "wb") as f:
+            f.write(b"ti,sn012776\0")
+        with open(os.path.join(codec2, "sound-name-prefix"), "wb") as f:
+            f.write(b"Right\0")
+        with open(os.path.join(codec2, "phandle"), "wb") as f:
+            f.write((0x12).to_bytes(4, "big"))
+        with open(os.path.join(self.dt, "sound", "dai-link@0", "codec", "sound-dai"), "wb") as f:
+            f.write((0x11).to_bytes(4, "big") + (0x12).to_bytes(4, "big"))
+
+    def test_spatial_pass_absent_and_refused(self):
+        self._multi_speaker_dt()
+        self.assertEqual(self.run_(), 0)
+        with open(self.p.spatial_report) as f:
+            rec = json.load(f)
+        self.assertEqual(rec["result"], "pass")
+        self.assertTrue(os.path.isfile(self.p.spatial_published))
+        ready = prov.spatial_ready(self.p, ME.pw_uid)
+        self.assertEqual(list(ready), [("pipewire", "sgv2-spatial-j316.conf")])
+        # Link spatial conf into an isolated XDG_CONFIG_HOME when speaker graph passes
+        os.makedirs(self.p.graph, exist_ok=True)
+        prov.write_atomic(self.p.graph_state, f"result=pass\nuser={ME.pw_name}\n")
+        xdg = os.path.join(self.p.root, "xdg")
+        old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = xdg
+        try:
+            self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+            link = os.path.join(xdg, "pipewire", "pipewire.conf.d", "sgv2-spatial-j316.conf")
+            self.assertTrue(os.path.islink(link))
+            # Absent (rc=4) removes spatial files while keeping speakers passing
+            self.ctl({"spatial_absent": True})
+            self.assertEqual(self.run_(), 0)
+            with open(self.p.spatial_report) as f:
+                self.assertEqual(json.load(f)["result"], "absent")
+            self.assertFalse(os.path.exists(self.p.spatial_published))
+            self.assertEqual(prov.spatial_ready(self.p, ME.pw_uid), {})
+            self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+            self.assertFalse(os.path.lexists(link))
+            # Refused (rc=1) never fails speaker provisioning
+            self.ctl({"spatial_refuses": True})
+            self.assertEqual(self.run_(), 0)
+            with open(self.p.spatial_report) as f:
+                self.assertEqual(json.load(f)["result"], "refused")
+            self.assertEqual(prov.spatial_ready(self.p, ME.pw_uid), {})
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
 
 
 if __name__ == "__main__":

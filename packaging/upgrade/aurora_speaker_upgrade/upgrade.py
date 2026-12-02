@@ -14,8 +14,10 @@ with this Mac's own tuning.
    safety stack's), read by HTTP ranges (ipsw.py). Never from an installed
    macOS, an older bundle or another build; no restore image, no bundle.
    Only this unit's own values come from the Mac (unit.py: the ADT, the
-   boot chain's speaker ID, and the speaker ID and lsm2 readback of this
-   unit's installer bundle when they fit). Nothing is guessed.
+   boot chain's speaker ID, and this unit's installer speaker ID fallback
+   when the boot chain lacks one). Short lsm2 presets are filled on Linux
+   directly from the pinned restore image's AudioDSP component. Nothing is
+   guessed.
 2. It is stored root-only in /var/lib/aurora-speaker-upgrade (0700), never
    packaged or sent anywhere.
 3. speakerguardd v2 compiles it and its self-check proves it, silently.
@@ -46,7 +48,7 @@ import tempfile
 import time
 import urllib.error
 
-from . import collect, ipsw, unit
+from . import collect, fill_provider, ipsw, lsm2_schema, unit
 from .asahi_firmware import aea_ro, apfs_ro
 from .asahi_firmware import audio_tuning
 
@@ -190,16 +192,9 @@ def from_ipsw(identity, a, spid, known, scratch):
     # Reaching Apple is not an answer: no network (a laptop whose Wi-Fi
     # connects only after login), a timeout or a server error is Retry, which
     # leaves no refusal record, so the next boot tries again.
+    provider = getattr(a, "fill_provider", None)
     try:
-        pinned_builds = [b for b, _ in ipsw.pin()[1]]
-    except ipsw.IpswError:
-        pinned_builds = None
-    preferred = unit.installer_fill_build(identity, f"AID{identity.acoustic}",
-                                          getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES),
-                                          pinned_builds=pinned_builds)
-    try:
-        kw = {"preferred_build": preferred} if preferred else {}
-        vol, rng, build, url = ipsw.open_system(identity.board, url=a.ipsw, **kw)
+        vol, rng, build, url = ipsw.open_system(identity.board, url=a.ipsw)
     except ipsw.IpswUnavailable as e:
         raise Unreachable(f"the pinned restore image cannot be read now: {e}") from None
     except ipsw.IpswError as e:
@@ -219,26 +214,29 @@ def from_ipsw(identity, a, spid, known, scratch):
     b, sysbuild = collect.collect(st, identity, spid, known)
     if sysbuild != build:
         raise collect.CollectError(f"the restore image's System volume is macOS {sysbuild}, not {build}")
+    component = collect.component_sha256(st)
+    prov = {"source": url.rsplit("/", 1)[-1], "macos_build": sysbuild}
+    if collect.lsm2_fill.needs_fill(b):
+        try:
+            derived = fill_provider.derive(b, collect.audiodsp_path(st), component, provider=provider)
+        except fill_provider.FillError as e:
+            raise collect.CollectError(f"Linux lsm2 fill derivation failed: {e}") from None
+        if derived is not None:
+            b = collect.attach_fill(b, derived, component)
+            active = fill_provider.default_provider() if provider is None else provider
+            prov["lsm2_fill_from"] = getattr(active, "name", "ipsw")
     say(f"{rng.fetched >> 20} MiB fetched from Apple")
-    return b, {"source": url.rsplit("/", 1)[-1], "macos_build": sysbuild}, collect.component_sha256(st)
+    return b, prov, component
 
 
-def with_fill(identity, b, component, dirs):
-    """b with this unit's lsm2 readback when its short presets need one
-    (collect.attach_fill decides whether it fits); refuses without one."""
+def require_fill(b, fill_from=None):
+    """Verify short lsm2 presets carry their IPSW-derived fill; refuse without
+    reading any macOS or installer readback."""
     m = json.loads(b[audio_tuning.MANIFEST])
     if not collect.lsm2_fill.needs_fill(b) or m.get("lsm2_param_fill") is not None:
-        return b, None
-    reasons = []
-    for d, fill in unit.installer_fill(identity, m.get("aid"), dirs):
-        try:
-            return collect.attach_fill(b, fill, component), d
-        except collect.CollectError as e:
-            reasons.append(f"{d}: {e}")
-    raise Refused(f"{m.get('aid')} has short lsm2 presets, which need the parameter readback the installer "
-                  f"takes on this Mac's macOS {m.get('macos_build')} from the same files; "
-                  + ("; ".join(reasons) if reasons else "this unit's installer bundle has none")
-                  + ". The speakers stay as they are")
+        return b, fill_from
+    raise Refused(f"{m.get('aid')} has short lsm2 presets and no IPSW lsm2 parameter fill was derived "
+                  f"from the pinned macOS {m.get('macos_build')} restore image. The speakers stay as they are")
 
 
 # A write or open failing on this Mac (the staging directory on /run is full,
@@ -292,7 +290,7 @@ def acquire(identity, a):
     if dropped:
         say(f"the bundle carries {', '.join(dropped)}, which this speakerguardd does not read yet; "
             "it is stored without it")
-    b, fill_from = with_fill(identity, b, component, a.installer_dirs)
+    b, fill_from = require_fill(b, fill_from=prov.get("lsm2_fill_from"))
     m = json.loads(b[audio_tuning.MANIFEST])
     if m.get("unit_id") != identity.unit:
         raise Refused("the bundle does not name this unit")
@@ -879,7 +877,7 @@ def _cmd_run(a):
     have = store.read_bundle()
     m = json.loads(have[audio_tuning.MANIFEST]) if have else {}
     switched_here = bool(state.get("switched") and have and m.get("unit_id") == identity.unit)
-    if switched_here:
+    if switched_here and not getattr(a, "force", False):
         if (mode != "dual" or read_text(store.interface) == "v2\n") \
                 and (getattr(a, "at_boot", False) or v2_owns_speakers(mode, card)):
             say(f"nothing to do: speakerguardd v2 owns the speakers with {m.get('aid')} from macOS "
@@ -962,16 +960,30 @@ def _cmd_run(a):
     return EXIT_OK
 
 
-def refusal_key(identity):
-    """What a refusal depends on: this unit, the running kernel, and the code
-    and data that judged it (this tool, v2's provisioning and self-check, the
-    parity attestation, the gate data with its playback rows). A new kernel,
-    a v2 update, a new attestation or a new playback row makes the boot unit
-    try again; nothing else does."""
+def refusal_key(identity, installer_dirs=collect.INSTALLER_BUNDLES, store_bundle=None):
+    """Bind a refusal to the running audio stack, installed tuning manifests, and what judged it."""
     h = hashlib.sha256()
     h.update(f"{identity.unit}\0{os.uname().release}\0".encode())
-    for p in [os.path.abspath(__file__), tool("speakerguardd-provision"), tool("speakerguardd-selfcheck"), *PARITY, GATE,
-              ipsw.CATALOG]:
+    # Stage 2 can replace the live speaker DTB without changing uname.
+    # Bind only the audio stack, so unrelated per-boot DT data does not
+    # invalidate a standing refusal.
+    selfcheck_tool = tool("speakerguardd-selfcheck")
+    if selfcheck_tool:
+        try:
+            result = run([selfcheck_tool, "audio-fingerprint"], timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        else:
+            fingerprint = result.stdout.strip()
+            if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{16}", fingerprint):
+                h.update(f"audio\0{fingerprint}\0".encode())
+    paths = [os.path.abspath(__file__), os.path.abspath(collect.__file__),
+             os.path.abspath(fill_provider.__file__), os.path.abspath(lsm2_schema.__file__),
+             tool("speakerguardd-provision"), selfcheck_tool, *PARITY, GATE, ipsw.CATALOG]
+    paths.extend(os.path.join(d, audio_tuning.MANIFEST) for d in (installer_dirs or ()))
+    if store_bundle:
+        paths.append(os.path.join(store_bundle, audio_tuning.MANIFEST))
+    for p in paths:
         try:
             with open(p or "", "rb") as f:
                 h.update(hashlib.sha256(f.read()).digest())
@@ -990,7 +1002,7 @@ def cmd_run(a):
     store = Store(a.store)
     identity = collect.Identity(a.adt)
     record = os.path.join(store.root, "refused.json")
-    key = refusal_key(identity)
+    key = refusal_key(identity, getattr(a, "installer_dirs", collect.INSTALLER_BUNDLES), store.bundle)
     if getattr(a, "at_boot", False):
         try:
             with open(record) as f:
@@ -1071,8 +1083,9 @@ def cmd_status(a):
     fill_needed = bool(b) and collect.lsm2_fill.needs_fill(b) and m.get("lsm2_param_fill") is None
     print(json.dumps({"lsm2_fill": "needed, not present" if fill_needed
                       else "present" if m.get("lsm2_param_fill") is not None else "not required",
-                      "lsm2_fill_next": "the installer's readback on this Mac's macOS, from the pinned build"
+                      "lsm2_fill_next": "run 'sudo aurora-speaker-upgrade run --force' to derive the fill from the pinned restore image"
                       if fill_needed else None,
+                      "lsm2_fill_source": st.get("lsm2_fill_from"),
                       "kernel_interface": mode, "switched": bool(st.get("switched")),
                       "setting": (read_text(store.interface) or "").strip() or None,
                       "source": st.get("source"), "aid": m.get("aid"), "macos_build": m.get("macos_build"),
@@ -1162,7 +1175,13 @@ def main(argv=None):
             # only repeats the gate's switch; neither waits for a run.
             return cmds[a.cmd](a)
         with locked():
-            return cmds[a.cmd](a)
+            try:
+                return cmds[a.cmd](a)
+            finally:
+                # Only the lock holder owns the scratch directory: a run
+                # refused at the lock leaves the running one's files alone.
+                if a.cmd in ("run", "collect", "check"):
+                    collect.rmtree(a.scratch)
     except Refused as e:
         say(f"REFUSED: {e}")
         return EXIT_REFUSED
@@ -1175,6 +1194,3 @@ def main(argv=None):
     except Exception as e:
         say(f"internal error ({type(e).__name__}): {e}; nothing switched")
         return EXIT_ERROR
-    finally:
-        if a.cmd in ("run", "collect", "check"):
-            collect.rmtree(a.scratch)

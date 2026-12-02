@@ -50,20 +50,20 @@ boot starts it again wherever the gate qualifies the board.
    Only this unit's own values come from the Mac, all in `unit.py`: the ADT
    the boot chain exposes as the `adt` MTD partition (acoustic-id,
    speaker-thiele-small, target-type, the serial number, of which only its
-   hash is kept), the speaker ID from the boot chain
-   (`/chosen/asahi,speaker-id`) or from this unit's installer bundle, and
-   the lsm2 parameter readback described next. If the tuning selects by
-   speaker ID and neither source has it, the tool refuses. Nothing is
-   guessed.
+   hash is kept), and the speaker ID from the boot chain
+   (`/chosen/asahi,speaker-id`, or this unit's installer bundle on older
+   boot chains). If the tuning selects by speaker ID and neither source
+   has it, the tool refuses. Nothing is guessed.
 
-   Short lsm2 presets need the parameter readback (`lsm2-param-fill.bin`,
-   manifest `lsm2_param_fill`) that the installer takes by hosting the
-   AudioUnit on this Mac's macOS; a restore image cannot run it. It is
-   taken from this unit's installer bundle only when it was read from
-   exactly the restore image's files: the same AID, build and unit, the
-   same configuration digest over the strips, propstrips and property
-   lists, and the same AudioDSP component (SHA-256). Otherwise the tool
-   refuses. `status` reports a missing readback. Full presets need none.
+   Short lsm2 presets need a parameter fill (`lsm2-param-fill.bin`,
+   manifest `lsm2_param_fill`). The upgrader derives it on Linux directly
+   from the staged pinned 27.2 restore image (`lsm2_schema.py` +
+   `fill_provider.py`), extracting the AudioDSP component's declarative
+   parameter forest structurally across every Mach-O slice and overlaying
+   the preset's saved records. No macOS runtime or installer readback is
+   used. Full presets need none. `--force` re-fetches from the pinned
+   restore image and rebuilds the bundle even when a switch is already on
+   record.
    A bundle that carries a record speakerguardd v2 does not read yet
    (`UNREAD_RECORDS` in `collect.py`; none today) is stored without that
    record and its file, and the tool says so: the tuning reader refuses any
@@ -97,9 +97,14 @@ boot starts it again wherever the gate qualifies the board.
 Exit codes: 0 done (or nothing to do), 1 refused (nothing switched; no older
 daemon starts), 2 not now (retry), 3 internal error (nothing switched).
 
+The boot service runs after `multi-user.target` and any scheduled Aurora
+Stage 2 commit. A slow restore image fetch can then finish independently
+of the Stage 2 rollback deadline.
+
 At boot (`aurora-speaker-upgrade.service`, `run --at-boot`), a refusal is
 recorded in `/var/lib/aurora-speaker-upgrade/refused.json` and not tried
-again until the kernel, speakerguardd v2's provisioning or self-check, the
+again until the kernel, the live speaker wiring or sound modules,
+speakerguardd v2's provisioning or self-check, the
 parity attestation or this tool changes; the unit counts a refusal as an
 outcome, not a failure. `run` by hand always tries again.
 

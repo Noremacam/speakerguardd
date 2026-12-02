@@ -425,7 +425,7 @@ class BootRefusalRecord(unittest.TestCase):
         up._cmd_run = fake_run
         collect.Identity = lambda adt=None: types.SimpleNamespace(unit="u1")
         self.key = "k1"
-        up.refusal_key = lambda identity: test.key
+        up.refusal_key = lambda identity, *_: test.key
         up.Store.ensure = lambda self: os.makedirs(self.root, mode=0o700, exist_ok=True)
         self.a = lambda boot: types.SimpleNamespace(
             store=self.dir, adt=None, at_boot=boot, seat_pending=os.path.join(self.dir, "seat-pending"))
@@ -466,6 +466,60 @@ class BootRefusalRecord(unittest.TestCase):
         k = self.saved[2](types.SimpleNamespace(unit="u1"))
         self.assertRegex(k, r"^[0-9a-f]{64}$")
         self.assertNotEqual(k, self.saved[2](types.SimpleNamespace(unit="u2")))
+
+    def test_stage2_repair_retries_a_refusal_without_a_kernel_update(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+
+        up = self.up
+        up.refusal_key = self.saved[2]
+        result = CompletedProcess([], 0, "1234567890abcdef\n")
+        with patch.object(up, "tool", return_value="/fixture/selfcheck"), patch.object(up, "run", return_value=result):
+            with self.assertRaises(up.Refused):
+                up.cmd_run(self.a(True))
+            self.assertEqual(up.cmd_run(self.a(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 1)
+            result.stdout = "fedcba0987654321\n"
+            self.result = "pass"
+            self.assertEqual(up.cmd_run(self.a(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 2)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "refused.json")))
+
+    def test_tuning_arrival_retries_a_refusal_at_boot(self):
+        import tempfile, types
+        up = self.up
+        real_key = self.saved[2]
+        with tempfile.TemporaryDirectory() as vendor_dir, tempfile.TemporaryDirectory() as store_bundle:
+            ident = types.SimpleNamespace(unit="u1")
+            k_empty = real_key(ident, [vendor_dir], store_bundle)
+            manifest = os.path.join(vendor_dir, up.audio_tuning.MANIFEST)
+            with open(manifest, "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            k_vendor = real_key(ident, [vendor_dir], store_bundle)
+            self.assertNotEqual(k_empty, k_vendor)
+            with open(manifest, "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26C1"}')
+            k_updated = real_key(ident, [vendor_dir], store_bundle)
+            self.assertNotEqual(k_vendor, k_updated)
+            with open(os.path.join(store_bundle, up.audio_tuning.MANIFEST), "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            self.assertNotEqual(k_updated, real_key(ident, [vendor_dir], store_bundle))
+
+        up.refusal_key = real_key
+        with tempfile.TemporaryDirectory() as vendor_dir:
+            args = lambda boot: types.SimpleNamespace(
+                store=self.dir, adt=None, at_boot=boot, installer_dirs=[vendor_dir]
+            )
+            with self.assertRaises(up.Refused):
+                up.cmd_run(args(True))
+            self.assertEqual(up.cmd_run(args(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 1)
+            with open(os.path.join(vendor_dir, up.audio_tuning.MANIFEST), "wb") as f:
+                f.write(b'{"aid":"AID20","macos_build":"26B123"}')
+            self.result = "pass"
+            self.assertEqual(up.cmd_run(args(True)), up.EXIT_OK)
+            self.assertEqual(self.calls, 2)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "refused.json")))
 
 
 class FirstBootNoSeatRetry(unittest.TestCase):
@@ -941,7 +995,7 @@ class BootMigrationNeedsPlaybackRows(unittest.TestCase):
 
     def test_reads_the_shipped_gate_data(self):
         # The source tree's gate.json (installed by speakerguardd-v2 as
-        # /usr/share/speakerguardd/gate.json): AID44, AID12, AID21 and AID37 are proven, AID42 not.
+        # /usr/share/speakerguardd/gate.json): AID44, AID12, AID21, AID37 and AID42 are proven, AID49 not.
         up = self.up
         paths = up.gate_paths()[1:]
         self.assertTrue(os.path.isfile(paths[0]), paths)
@@ -949,7 +1003,8 @@ class BootMigrationNeedsPlaybackRows(unittest.TestCase):
         self.assertTrue(up.playback_proof(12, paths=paths))
         self.assertTrue(up.playback_proof(21, paths=paths))
         self.assertTrue(up.playback_proof(37, paths=paths))
-        self.assertEqual(up.playback_proof(42, paths=paths), [])
+        self.assertTrue(up.playback_proof(42, paths=paths))
+        self.assertEqual(up.playback_proof(49, paths=paths), [])
 
 
 if __name__ == "__main__":
@@ -1010,3 +1065,57 @@ class NoConfirmation(unittest.TestCase):
                 self.assertIn("--revert was removed", err)
                 self.assertIn("no older one to go back to", err)
                 self.assertIn("Nothing changed", err)
+
+
+class LockLoserKeepsScratch(unittest.TestCase):
+    """An invocation refused at the lock leaves the scratch directory to the
+    one that holds the lock; the holder still removes it when it is done."""
+
+    def setUp(self):
+        import tempfile
+        from aurora_speaker_upgrade import upgrade as up
+        self.up = up
+        self.saved = (up.LOCK, up.cmd_check, os.geteuid)
+        self.d = tempfile.mkdtemp()
+        up.LOCK = os.path.join(self.d, "lock")
+        self.scratch = os.path.join(self.d, "scratch")
+        os.geteuid = lambda: 0
+
+    def tearDown(self):
+        import shutil
+        self.up.LOCK, self.up.cmd_check, os.geteuid = self.saved
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def main(self, *argv):
+        with contextlib.redirect_stderr(__import__("io").StringIO()) as err:
+            rc = self.up.main(list(argv) + ["--scratch", self.scratch])
+        return rc, err.getvalue()
+
+    def test_refused_at_the_lock_keeps_the_holders_scratch(self):
+        import fcntl
+        up = self.up
+        up.cmd_check = lambda a: self.fail("a refused invocation ran its command")
+        stage = os.path.join(self.scratch, "scratch-x", "stage-y")
+        os.makedirs(stage)
+        fd = os.open(up.LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)          # the running invocation
+            for cmd in ("check", "run", "collect"):
+                argv = [cmd] + (["--out", os.path.join(self.d, "out")] if cmd == "collect" else [])
+                rc, err = self.main(*argv)
+                self.assertEqual(rc, up.EXIT_RETRY, cmd)
+                self.assertIn("another aurora-speaker-upgrade is running", err)
+                self.assertTrue(os.path.isdir(stage), cmd)
+        finally:
+            os.close(fd)
+
+    def test_lock_holder_removes_its_scratch(self):
+        up = self.up
+
+        def check(a):
+            os.makedirs(os.path.join(a.scratch, "scratch-x"))
+            return up.EXIT_OK
+        up.cmd_check = check
+        rc, _ = self.main("check")
+        self.assertEqual(rc, up.EXIT_OK)
+        self.assertFalse(os.path.lexists(self.scratch))

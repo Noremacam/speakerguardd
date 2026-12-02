@@ -17,12 +17,10 @@ it. The allow-list, and why each item is per unit:
   the serial number's hash is kept, see audio_tuning.unit_id).
 - `/chosen/asahi,speaker-id` (the boot chain reads the speaker strap): which
   vendor's speakers this unit carries, for tunings that select by it.
-- The speaker ID and the lsm2 parameter readback recorded in this unit's
-  own installer bundle (installer_speaker_id, installer_fill): the speaker
-  ID is this unit's strap as macOS reported it; the readback was taken on
-  this unit and is used only when it was read from the exact files and
-  AudioDSP component of the restore image (collect.attach_fill checks both),
-  so it never carries another build's tuning.
+- The speaker ID recorded in this unit's own installer bundle
+  (`installer_speaker_id`), as a fallback when an older boot chain does not
+  publish `/chosen/asahi,speaker-id`. No macOS speaker tuning or lsm2
+  readback is read from the installer bundle.
 - Whether the live device tree has a speaker card (dt_speaker_card: an
   enabled apple,macaudio node with a Speaker link). Nothing from it goes
   into the bundle; a boot run uses it to decide whether to wait for the
@@ -35,7 +33,7 @@ import os
 import struct
 
 from . import adt_ro
-from .asahi_firmware import audio_tuning, lsm2_fill
+from .asahi_firmware import audio_tuning
 
 CHOSEN_SPID = "/proc/device-tree/chosen/asahi,speaker-id"
 DT_SERIAL = "/proc/device-tree/serial-number"
@@ -130,50 +128,6 @@ def speaker_id(identity, chosen=CHOSEN_SPID, dirs=INSTALLER_BUNDLES):
     if v is not None:
         return v, True, f"this unit's installer bundle ({d})"
     return None, False, "none"
-
-
-def installer_fill_build(identity, aid, dirs=INSTALLER_BUNDLES, pinned_builds=None):
-    """The macOS build recorded in this unit's installer lsm2 readback for
-    this AID, or None. Follows dirs order (matching installer_fill) and
-    requires a readable lsm2-param-fill.bin; when pinned_builds is given,
-    prefers the first eligible readback whose build is in pinned_builds."""
-    if not getattr(identity, "unit", None):
-        return None
-    found = []
-    for d, m in _own_manifests(identity, dirs):
-        fill = m.get("lsm2_param_fill")
-        if m.get("aid") != aid or not isinstance(fill, dict) or not isinstance(fill.get("macos_build"), str):
-            continue
-        try:
-            sz = os.path.getsize(os.path.join(d, lsm2_fill.NAME))
-        except OSError:
-            continue
-        if 0 < sz <= lsm2_fill.MAX_BYTES:
-            found.append(fill["macos_build"])
-    if not found:
-        return None
-    if pinned_builds is not None:
-        for b in found:
-            if b in pinned_builds:
-                return b
-    return found[0]
-
-
-def installer_fill(identity, aid, dirs=INSTALLER_BUNDLES):
-    """[(directory, lsm2 readback bytes)] from this unit's installer bundles
-    for this AID; collect.attach_fill decides whether one fits."""
-    out = []
-    for d, m in _own_manifests(identity, dirs):
-        if m.get("aid") != aid or not isinstance(m.get("lsm2_param_fill"), dict):
-            continue
-        try:
-            with open(os.path.join(d, lsm2_fill.NAME), "rb") as f:
-                data = f.read(lsm2_fill.MAX_BYTES + 1)
-        except OSError:
-            continue
-        if 0 < len(data) <= lsm2_fill.MAX_BYTES:
-            out.append((d, data))
-    return out
 
 
 def dt_speaker_card(dt=None):
