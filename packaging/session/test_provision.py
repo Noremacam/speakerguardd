@@ -79,6 +79,22 @@ elif cmd == "mic-compile":
     out = sys.argv[sys.argv.index("-o") + 1]
     open(out, "wb").write(blob + u32(zlib.crc32(blob)))
     print("wrote %s (%d bytes): %d microphones" % (out, len(blob) + 4, ctl.get("mic_mics", 3)), file=sys.stderr)
+elif cmd == "spatial-compile":
+    import struct, zlib
+    if ctl.get("spatial_absent"):
+        print("spatial-compile: absent", file=sys.stderr)
+        sys.exit(4)
+    if ctl.get("spatial_refuses"):
+        print("spatial-compile: refused", file=sys.stderr)
+        sys.exit(1)
+    u32 = lambda v: v.to_bytes(4, "little")
+    board = ctl.get("spatial_board", ctl.get("board", "j316s")).encode().ljust(8, b"\0")
+    head = b"SGV2SPT\0" + u32(1) + u32(0) + u32(48000) + u32(12) + board + u32(9) + bytes(32) + u32(480)
+    payload = b"".join(struct.pack("<5d", 0.0, 0.0, 1.0, 1.0, 0.0) for _ in range(12))
+    blob = head + payload
+    out = sys.argv[sys.argv.index("-o") + 1]
+    open(out, "wb").write(blob + u32(zlib.crc32(blob)))
+    print("wrote %s (556 bytes)" % out, file=sys.stderr)
 elif cmd == "dump":
     t = {"protection": {"kind": ctl.get("unit", "spp3")}, "refusals": ctl.get("refusals", [])}
     if ctl.get("lsid"):
@@ -2885,6 +2901,61 @@ class Units(unittest.TestCase):
         # only provisioning writes (systemd loads it before ExecCondition=).
         for u in (sup, chk, ses, swt):
             self.assertIn("EnvironmentFile=-/etc/speakerguardd/speakerguardd.conf", u)
+
+
+class SpatialProvisionTest(Base):
+    def _multi_speaker_dt(self):
+        # Add a second codec phandle to the synthetic DT so amps == 2 (multi-speaker).
+        codec2 = os.path.join(self.dt, "soc", "amp1")
+        os.makedirs(codec2, exist_ok=True)
+        with open(os.path.join(codec2, "compatible"), "wb") as f:
+            f.write(b"ti,sn012776\0")
+        with open(os.path.join(codec2, "sound-name-prefix"), "wb") as f:
+            f.write(b"Right\0")
+        with open(os.path.join(codec2, "phandle"), "wb") as f:
+            f.write((0x12).to_bytes(4, "big"))
+        with open(os.path.join(self.dt, "sound", "dai-link@0", "codec", "sound-dai"), "wb") as f:
+            f.write((0x11).to_bytes(4, "big") + (0x12).to_bytes(4, "big"))
+
+    def test_spatial_pass_absent_and_refused(self):
+        self._multi_speaker_dt()
+        self.assertEqual(self.run_(), 0)
+        with open(self.p.spatial_report) as f:
+            rec = json.load(f)
+        self.assertEqual(rec["result"], "pass")
+        self.assertTrue(os.path.isfile(self.p.spatial_published))
+        ready = prov.spatial_ready(self.p, ME.pw_uid)
+        self.assertEqual(list(ready), [("pipewire", "sgv2-spatial-j316.conf")])
+        # Link spatial conf into an isolated XDG_CONFIG_HOME when speaker graph passes
+        os.makedirs(self.p.graph, exist_ok=True)
+        prov.write_atomic(self.p.graph_state, f"result=pass\nuser={ME.pw_name}\n")
+        xdg = os.path.join(self.p.root, "xdg")
+        old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = xdg
+        try:
+            self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+            link = os.path.join(xdg, "pipewire", "pipewire.conf.d", "sgv2-spatial-j316.conf")
+            self.assertTrue(os.path.islink(link))
+            # Absent (rc=4) removes spatial files while keeping speakers passing
+            self.ctl({"spatial_absent": True})
+            self.assertEqual(self.run_(), 0)
+            with open(self.p.spatial_report) as f:
+                self.assertEqual(json.load(f)["result"], "absent")
+            self.assertFalse(os.path.exists(self.p.spatial_published))
+            self.assertEqual(prov.spatial_ready(self.p, ME.pw_uid), {})
+            self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+            self.assertFalse(os.path.lexists(link))
+            # Refused (rc=1) never fails speaker provisioning
+            self.ctl({"spatial_refuses": True})
+            self.assertEqual(self.run_(), 0)
+            with open(self.p.spatial_report) as f:
+                self.assertEqual(json.load(f)["result"], "refused")
+            self.assertEqual(prov.spatial_ready(self.p, ME.pw_uid), {})
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
 
 
 if __name__ == "__main__":
