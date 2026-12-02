@@ -1537,6 +1537,37 @@ class Microphones(unittest.TestCase):
         for m in gen.machines():
             self.assertIn("mic", gen.fixture(m), m)
 
+    def test_family_name(self):
+        f = wiring.family_name
+        # the root model, as macOS names the Mac in its device names
+        self.assertEqual(f("Apple MacBook Air (13-inch, M2, 2022)"), "MacBook Air")
+        self.assertEqual(f("Apple MacBook Pro (16-inch PROLED XDR, M5 Max, 2026)"), "MacBook Pro")
+        self.assertEqual(f("Apple MacBook Neo"), "MacBook Neo")
+        self.assertEqual(f("Apple Mac mini (M2, 2023)"), "Mac mini")
+        self.assertEqual(f("Apple Mac Studio (M4 Max, 2025)"), "Mac Studio")
+        self.assertEqual(f("Apple iMac (24-inch, 4x USB-C, M1, 2021)"), "iMac")
+        # it wins over the card model; without it the card model, board word dropped
+        self.assertEqual(f("Apple MacBook Air (15-inch, M3, 2024)", "MacBook Air J613"), "MacBook Air")
+        self.assertEqual(f(None, "MacBook Air J413"), "MacBook Air")
+        self.assertEqual(f("", "MacBook Pro J316"), "MacBook Pro")
+        self.assertEqual(f(None, "Mac mini J473"), "Mac mini")
+        self.assertEqual(f(None, "MacBook Neo"), "MacBook Neo")
+        self.assertIsNone(f(None, None))
+        self.assertIsNone(f("Not an Apple model", "J413"))
+
+    def test_every_listed_name_is_the_macs(self):
+        for m in gen.machines():
+            fx = gen.fixture(m)
+            family = wiring.family_name(None, fx["hw"].get("model"))
+            self.assertTrue(family and not re.search(r"\bJ\d{3}", family), (m, family))
+            c, _ = gen.machine(m)
+            self.assertEqual(gen.speakers_name(c), f"{family} Speakers", m)
+            # the root model names the same Mac the card model does
+            self.assertEqual(wiring.family_name(f"Apple {family} (test)", c["name"]), family, m)
+            d = gen.mic_machine(m) if fx.get("mic") else None
+            if d:
+                self.assertEqual(gen.mic_name(d), f"{family} Microphone", m)
+
     def test_the_graph_is_the_arrays(self):
         for m in self.with_mic():
             d = gen.mic_machine(m)
@@ -1554,9 +1585,13 @@ class Microphones(unittest.TestCase):
             self.assertIn(f'sgv2#mic-{d["channels"]}ch"', pw)
             self.assertEqual(pw.count('"mic:in_'), d["channels"])
             self.assertEqual(pw.count(f"audio.rate         = {d['rate']}"), 2)
-            # exactly one source is called the built-in microphone, above the raw array
-            self.assertEqual(pw.count('node.description   = "Built-in Microphone"'), 1)
-            self.assertEqual(pw.count('media.class        = "Audio/Source"') + pw.count('media.class            = "Audio/Source"'), 2)
+            # exactly one source is listed, named as macOS names the Mac's
+            # microphone; the raw array is internal (never in a picker)
+            self.assertTrue(d["family"], m)
+            self.assertEqual(pw.count(f'node.description   = "{d["family"]} Microphone"'), 1)
+            self.assertEqual(pw.count('media.class        = "Audio/Source"'), 1)
+            self.assertEqual(pw.count('media.class            = "Audio/Source/Internal"'), 1)
+            self.assertNotIn("Built-in Microphone", pw)
             self.assertIn(f"priority.session       = {gen.MIC_RAW_PRIORITY}", pw)
             self.assertIn(f"priority.session   = {gen.MIC_PRIORITY}", pw)
             self.assertLess(gen.MIC_RAW_PRIORITY, gen.MIC_PRIORITY)
@@ -2496,6 +2531,8 @@ class Capabilities(unittest.TestCase):
 
     def test_spatial_pipewire_conf_and_manifest_uri(self):
         conf = gen.spatial_pipewire_conf("j616", "MacBook Pro J616", 48000)
+        self.assertIn('node.description = "MacBook Pro Speakers (Spatial Audio)"', conf)
+        self.assertNotIn("J616", conf.split("node.description", 1)[1].splitlines()[0])
         self.assertIn('plugin = "https://aurora-silicon.org/lv2/sgv2#spatial-12ch"', conf)
         self.assertIn("audio.channels     = 12", conf)
         self.assertIn(gen.SPATIAL_POSITIONS, conf)

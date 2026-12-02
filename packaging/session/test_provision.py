@@ -2288,12 +2288,15 @@ class CardOrder(unittest.TestCase):
         self.assertEqual(gate.kernel_interface(0, self.sysfs, dt=self.dt({})), ("dual", "AppleJ616"))
 
 
-def write_mic_dt(root, chassis="J316", compatible=b"apple,t6000-aop-audio\0apple,aop-audio\0", dma=b"dma\0", status=None):
+def write_mic_dt(root, chassis="J316", compatible=b"apple,t6000-aop-audio\0apple,aop-audio\0", dma=b"dma\0", status=None,
+                 kind="MacBook Pro"):
     """The AOP audio node of a Mac with a microphone array, as the kernel's
     device trees have it (soc/aop@.../audio)."""
     d = os.path.join(root, "soc", "aop@293c00000", "audio")
     os.makedirs(d, exist_ok=True)
     props = {"compatible": compatible, "dma-names": dma, "apple,chassis-name": chassis.encode() + b"\0"}
+    if kind:
+        props["apple,machine-kind"] = kind.encode() + b"\0"
     for k, v in props.items():
         with open(os.path.join(d, k), "wb") as f:
             f.write(v)
