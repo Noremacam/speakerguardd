@@ -1484,6 +1484,14 @@ class Gate(Base):
         link = os.path.join(self.t, "seat-pending-link")
         os.symlink(marker, link)
         self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=link))
+        # Unqualified board (tuning readable, policy refuses) stays refused even with seat-pending.
+        self.board("j998")
+        self.ctl({"board": "j998", "unit": "lsm2"})
+        self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="v2", cmd="prepare", seat_pending=marker))
+        self.ctl({"board": "j998", "unit": "spp3"})
+        denied = dict(GATE, denied_boards=["j998"])
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="prepare", seat_pending=marker))
 
     def checked(self, result="pass", **kw):
         sc = load("sc", "speakerguardd-selfcheck")

@@ -39,6 +39,7 @@ import hashlib
 import json
 import logging
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -418,6 +419,51 @@ def mark_seat_pending(path=None):
 def clear_seat_pending(path=None):
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path or SEAT_PENDING)
+
+
+def _uid_range(path="/etc/login.defs"):
+    lo, hi = 1000, 60000
+    try:
+        with open(path) as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 2 and p[0] in ("UID_MIN", "UID_MAX") and p[1].isdigit():
+                    if p[0] == "UID_MIN":
+                        lo = int(p[1])
+                    else:
+                        hi = int(p[1])
+    except OSError:
+        pass
+    return lo, hi
+
+
+def seat0_user(etc="/etc"):
+    """The regular user of seat0's active session, or None (no session, a
+    greeter, no logind). Matches speakerguardd-provision's seat0_user()."""
+    try:
+        sid = subprocess.run(
+            ["loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+        if not sid:
+            return None
+        out = subprocess.run(
+            ["loginctl", "show-session", sid, "--property=Name", "--property=Class"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    props = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    if props.get("Class") != "user":
+        return None
+    try:
+        pw = pwd.getpwnam(props.get("Name", ""))
+    except (KeyError, TypeError):
+        return None
+    lo, hi = _uid_range(os.path.join(etc, "login.defs"))
+    if not (lo <= pw.pw_uid <= hi) or os.path.basename(pw.pw_shell or "") in ("nologin", "false"):
+        return None
+    return pw.pw_name
 
 
 def provision(store, a):
@@ -916,34 +962,43 @@ def _cmd_run(a):
     if mode == "legacy-only":
         raise Refused("this kernel has no v2 speaker interface, so no switch is possible: no speaker daemon runs "
                       "and the kernel's own limit holds the speakers (the bundle is stored; run again on a newer kernel)")
-    write_file(PROVISION_CONF, provision_conf_with(read_text(PROVISION_CONF), store.bundle))
-    since = time.strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        if mode == "dual":
-            older_stop()
-        provision(store, a)
-        if mode == "dual":
-            # No session may run across the switch: it would keep starting
-            # the speaker PCM the lease refuses. It starts again on v2's
-            # graph once the self-check made it (selfcheck), or on the
-            # distribution's when the switch does not go through (back_to_floor).
-            session_stop()
-            # The self-check takes a v2 lease itself: v2 must own the
-            # interface while it runs; the kernel falls back to its volume
-            # lock (from the floor) 30 s after the last owner closes, and
-            # speakerguardd's ExecStartPre switches it again when the
-            # supervisor starts.
-            interface_set(card, IF_V2)
-        selfcheck(a, mode)
-    except NoSeatUser:
-        back_to_floor(store, state, mode, card)
-        if getattr(a, "at_boot", False):
-            mark_seat_pending(getattr(a, "seat_pending", None))
-        raise
-    except (Refused, Retry):
-        back_to_floor(store, state, mode, card)
-        clear_seat_pending(getattr(a, "seat_pending", None))
-        raise
+    for attempt in range(2):
+        write_file(PROVISION_CONF, provision_conf_with(read_text(PROVISION_CONF), store.bundle))
+        since = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            if mode == "dual":
+                older_stop()
+            provision(store, a)
+            if mode == "dual":
+                # No session may run across the switch: it would keep starting
+                # the speaker PCM the lease refuses. It starts again on v2's
+                # graph once the self-check made it (selfcheck), or on the
+                # distribution's when the switch does not go through (back_to_floor).
+                session_stop()
+                # The self-check takes a v2 lease itself: v2 must own the
+                # interface while it runs; the kernel falls back to its volume
+                # lock (from the floor) 30 s after the last owner closes, and
+                # speakerguardd's ExecStartPre switches it again when the
+                # supervisor starts.
+                interface_set(card, IF_V2)
+            selfcheck(a, mode)
+            break
+        except NoSeatUser:
+            back_to_floor(store, state, mode, card)
+            if getattr(a, "at_boot", False):
+                mark_seat_pending(getattr(a, "seat_pending", None))
+                # Reconcile after publishing seat-pending: a first login that
+                # landed between provision() and mark_seat_pending() may have
+                # already fired speakerguardd-seat.service before the marker
+                # existed, so check active seat0 once and retry immediately.
+                if attempt == 0 and seat0_user():
+                    say("seat0 user logged in while deferring; retrying now")
+                    continue
+            raise
+        except (Refused, Retry):
+            back_to_floor(store, state, mode, card)
+            clear_seat_pending(getattr(a, "seat_pending", None))
+            raise
     write_file(store.interface, "v2\n", 0o600)
     state["switched"] = True
     store.save(state)

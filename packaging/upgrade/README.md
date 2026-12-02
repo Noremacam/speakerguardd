@@ -112,7 +112,9 @@ If provisioning cannot name a seat user yet at boot (for example on a fresh
 install before the first-run wizard creates the user, or on a multi-user Mac
 before the first login), the boot run leaves the speakers at the kernel's own
 limit, records no refusal, writes `/run/aurora-speaker-upgrade/seat-pending`,
-and exits 2 (not now). When the first regular user logs in on `seat0`,
+and re-checks `seat0` immediately (so a login racing between provisioning and
+writing the marker retries at once rather than staying deferred). Otherwise it
+exits 2 (not now), and when the first regular user logs in on `seat0`,
 `speakerguardd-seat.path` triggers `speakerguardd-seat.service`, which retries
 `aurora-speaker-upgrade.service` for that user; a passing switch or a later
 refusal clears the marker.

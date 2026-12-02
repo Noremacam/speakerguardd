@@ -321,8 +321,13 @@ def _decide(args):
         return False, f"no Apple device tree: not an Apple Silicon Mac; {FLOOR}"
     units = []
     why_not = None
+    missing_tuning = False
     try:
-        units = tuning_units(args.tuning_cli)
+        try:
+            units = tuning_units(args.tuning_cli)
+        except (wiring.Refused, OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+            missing_tuning = True
+            raise
         gen.qualification_policy(board, units, gate)
         if gen.held_for_playback_rows(units, gate):
             gen.playback_policy(tuning_aid(args.tuning_cli), units, gate)
@@ -339,11 +344,12 @@ def _decide(args):
         return False, (why_not or f"{board} is gated") + f"; no speaker card: {FLOOR}"
     if iface == "legacy":
         return False, f"{board} is gated for v2, but this kernel has no \"{CONTROL}\" control on {card}: {FLOOR}"
+    if why_not and not (getattr(args, "cmd", "v2") == "prepare" and missing_tuning
+                        and upgrade_seat_pending(getattr(args, "seat_pending", None))):
+        return False, f"{why_not}: {FLOOR} ({card})"
     if getattr(args, "cmd", "v2") == "prepare" and upgrade_seat_pending(getattr(args, "seat_pending", None)):
         return True, (f"{board}: aurora-speaker-upgrade waits for the first seat0 user on {card}: "
                       "allowing seat follower to retry the switch")
-    if why_not:
-        return False, f"{why_not}: {FLOOR} ({card})"
     if iface == "dual" and upgrade_setting(getattr(args, "setting", None)) != "v2":
         return False, (f"{board} is gated for v2 and the kernel serves both interfaces on {card}, but the upgrade has not "
                        f"switched this Mac ({UPGRADE_SETTING} is not \"v2\"; aurora-speaker-upgrade run switches it): "
