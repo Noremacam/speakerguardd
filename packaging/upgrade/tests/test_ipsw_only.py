@@ -42,7 +42,7 @@ class Pin(unittest.TestCase):
         release, images = ipsw.pin(paths=[str(pathlib.Path(__file__).resolve().parents[1]
                                               / "share" / "restore-images.json")])
         self.assertEqual(release, "27.2")
-        self.assertEqual([b for b, _ in images], ["26B123", "26B8125"])
+        self.assertEqual([b for b, _ in images], ["26B123", "26B131", "26B7124", "26B8125"])
         self.assertTrue(all(u.startswith("https://updates.cdn-apple.com/") for _, u in images))
 
     def test_malformed_or_missing_pin_refuses(self):
@@ -66,6 +66,26 @@ class Pin(unittest.TestCase):
         with self.assertRaises(ipsw.IpswError) as e:
             ipsw.find("j999", PIN, open_zip=oz)
         self.assertIn("carries board j999", str(e.exception))
+
+    def test_preferred_build_orders_matching_pinned_image_first(self):
+        pin3 = ("27.2", [
+            ("26B123", "https://example.invalid/123.ipsw"),
+            ("26B131", "https://example.invalid/131.ipsw", "27.2.1"),
+            ("26B8125", "https://example.invalid/8125.ipsw"),
+        ])
+        oz = zips({
+            "https://example.invalid/123.ipsw": manifest("26B123", ["j713"], version="27.2"),
+            "https://example.invalid/131.ipsw": manifest("26B131", ["j713"], version="27.2.1"),
+            "https://example.invalid/8125.ipsw": manifest("26B8125", ["k114c"], version="27.2"),
+        })
+        self.assertEqual(ipsw.find("j713", pin3, open_zip=oz)[0], "26B123")
+        self.assertEqual(ipsw.find("j713", pin3, open_zip=oz, preferred_build="26B131")[0], "26B131")
+        # Unpinned preferred_build is ignored and never overrides the pin.
+        self.assertEqual(ipsw.find("j713", pin3, open_zip=oz, preferred_build="26B999")[0], "26B123")
+        # Per-entry version mismatch still refuses.
+        bad = zips({"https://example.invalid/131.ipsw": manifest("26B131", ["j713"], version="27.2")})
+        with self.assertRaises(ipsw.IpswError):
+            ipsw.find("j713", pin3, open_zip=bad, preferred_build="26B131")
 
     def test_an_image_that_is_not_its_pinned_build_refuses(self):
         oz = zips({"https://example.invalid/a.ipsw": manifest("26B131", ["j473"]),
@@ -141,8 +161,10 @@ class OfflineAtBoot(unittest.TestCase):
                                       scratch=os.path.join(d, "scratch"), ipsw=None, no_switch=False)
             with mock.patch.object(up.collect, "Identity", return_value=ident), \
                     mock.patch.object(up, "interface_mode", return_value=("v2-only", "card")), \
+                    mock.patch.object(up, "card_identity", return_value="card"), \
                     mock.patch.object(up, "playback_proof", return_value=True), \
                     mock.patch.object(up, "speaker_id_source", return_value=(None, False, "none")), \
+                    mock.patch.object(up, "NET_WAIT_S", 0), \
                     mock.patch.object(up.Store, "ensure", lambda self: os.makedirs(self.root, exist_ok=True)), \
                     mock.patch.object(up, "say"):
                 try:
@@ -196,8 +218,10 @@ class NoMachineRoutes(unittest.TestCase):
     def test_the_installed_macos_readers_are_gone(self):
         for name in ("system_volumes", "apfs_partitions", "preboot_build", "installer_bundle", "build_key"):
             self.assertFalse(hasattr(collect, name), name)
-        for name in ("route0", "route1", "route2", "route3", "build_hint", "GUIDE"):
+        for name in ("route0", "route1", "route2", "route3", "build_hint", "GUIDE", "with_fill"):
             self.assertFalse(hasattr(up, name), name)
+        for name in ("installer_fill", "installer_fill_build"):
+            self.assertFalse(hasattr(unit, name), name)
 
     def test_the_old_route_options_are_refused(self):
         for argv in (["--route", "1"], ["--collection", "x.tar.gz"], ["--macos-build", "26B131"],
@@ -267,7 +291,7 @@ class ReadbackBinding(unittest.TestCase):
         with self.assertRaises(collect.CollectError):
             collect.attach_fill(b, fill_for(b, self.C, unit_id="v" * 64), self.C)
 
-    def test_acquire_takes_this_units_installer_readback(self):
+    def test_acquire_refuses_short_bundle_without_ipsw_fill_even_with_installer_dir(self):
         b = short_bundle()
         fill = fill_for(b, self.C)
         with tempfile.TemporaryDirectory() as d:
@@ -282,11 +306,6 @@ class ReadbackBinding(unittest.TestCase):
             with mock.patch.object(up, "speaker_id_source", return_value=(None, False, "none")), \
                     mock.patch.object(up, "from_ipsw", return_value=(b, {"source": "ipsw"}, self.C)), \
                     mock.patch.object(up, "say"):
-                out, prov = up.acquire(ident, a)
-                self.assertEqual(prov["lsm2_fill_from"], inst)
-                self.assertIn(lsm2_fill.NAME, out)
-                # another unit's installer bundle is never read
-                ident.unit = "w" * 64
                 with self.assertRaises(up.Refused):
                     up.acquire(ident, a)
 
