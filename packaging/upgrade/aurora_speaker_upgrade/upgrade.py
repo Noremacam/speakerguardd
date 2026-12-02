@@ -1099,7 +1099,7 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true", help="recompile even if bound")
     ap.add_argument("--out", help="collect: the directory to write the bundle to (must not exist)")
     ap.add_argument("--store", default=STORE)
-    ap.add_argument("--adt", help="the ADT (default: the boot chain's 'adt' MTD partition)")
+    ap.add_argument("--adt", help="the ADT (default: /sys/firmware/apple/adt or the 'adt' MTD partition)")
     ap.add_argument("--installer-dir", action="append", dest="installer_dirs")
     ap.add_argument("--chosen", default=collect.CHOSEN_SPID)
     ap.add_argument("--scratch", default=None)

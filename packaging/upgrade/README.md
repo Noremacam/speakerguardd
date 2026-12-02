@@ -48,9 +48,10 @@ boot starts it again wherever the gate qualifies the board.
    read, the tool refuses and the speakers stay as they are.
 
    Only this unit's own values come from the Mac, all in `unit.py`: the ADT
-   the boot chain exposes as the `adt` MTD partition (acoustic-id,
-   speaker-thiele-small, target-type, the serial number, of which only its
-   hash is kept), and the speaker ID from the boot chain
+   exported read-only by the kernel at `/sys/firmware/apple/adt` (or as the
+   `adt` MTD partition on older kernels: acoustic-id, speaker-thiele-small,
+   target-type, the serial number, of which only its hash is kept), and the
+   speaker ID from the boot chain
    (`/chosen/asahi,speaker-id`, or this unit's installer bundle on older
    boot chains). If the tuning selects by speaker ID and neither source
    has it, the tool refuses. Nothing is guessed.
