@@ -170,6 +170,12 @@ class Paths:
         # and the sleep hook never see it)
         self.mic_graph = os.path.join(self.graph, "mic")
         self.mic_state = os.path.join(self.mic_graph, "state")
+        # Built-in speaker spatial audio (spatial_step): optional, beside speakers
+        self.spatial = os.path.join(self.state, "spatial.bin")
+        self.spatial_report = os.path.join(self.state, "spatial.json")
+        self.spatial_published = os.path.join(self.run_dir, "spatial.bin")
+        self.spatial_graph = os.path.join(self.graph, "spatial")
+        self.spatial_state = os.path.join(self.spatial_graph, "state")
         self.sleep = r("/run/speakerguardd-sleep")
         self.hold = os.path.join(self.sleep, "hold")
         self.proc_asound = r("/proc/asound")
@@ -553,6 +559,10 @@ def cmd_run(args, p):
         mic_step(args, p)
     except Exception as e:  # noqa: BLE001 - the microphone never changes the speakers' result
         log(f"microphone: internal error: {type(e).__name__}: {e}")
+    try:
+        spatial_step(args, p)
+    except Exception as e:  # noqa: BLE001 - spatial audio never changes the speakers' result
+        log(f"spatial: internal error: {type(e).__name__}: {e}")
     return code
 
 
@@ -886,6 +896,121 @@ def mic_step(args, p):
     # restart it on what is there now, as for a changed speaker graph.
     if live and prev.get("result") == "pass" and rec["result"] != "pass" and prev.get("user"):
         refresh_session(p, prev["user"], time.monotonic_ns() // 1000, args.graph_unit)
+    return rec
+
+
+SPATIAL_MAGIC = b"SGV2SPT\0"
+SPATIAL_BLOB_VERSION = 1
+SPATIAL_BLOB_LEN = 556
+
+
+def spatial_clear(p):
+    """Remove any runtime spatial blob and PipeWire fragment."""
+    for f in [p.spatial, p.spatial + ".new", p.spatial_published,
+              *glob.glob(os.path.join(p.spatial_graph, "*", "*.conf"))]:
+        unlink(f)
+
+
+def spatial_ready(p, uid):
+    """{(kind, name): path} when spatial audio is provisioned for `uid` and whole."""
+    st = read_kv(p.spatial_state)
+    if st.get("result") != "pass" or st.get("uid") != str(uid):
+        return {}
+    name = st.get("pipewire", "")
+    path = os.path.join(p.spatial_graph, "pipewire", name)
+    if not name or os.path.basename(name) != name or not os.path.isfile(path):
+        return {}
+    try:
+        if sha256_file(p.spatial_published) != st.get("sha256"):
+            return {}
+    except OSError:
+        return {}
+    return {("pipewire", name): path}
+
+
+def validate_spatial_blob(path, board, rate=48000):
+    import struct, zlib
+
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) != SPATIAL_BLOB_LEN or data[:8] != SPATIAL_MAGIC:
+        raise Failed("spatial blob has bad framing")
+    ver, flags, sr, ch = struct.unpack_from("<IIII", data, 8)
+    blob_board = data[24:32].split(b"\0", 1)[0].decode("ascii", "replace")
+    want_crc, = struct.unpack_from("<I", data, SPATIAL_BLOB_LEN - 4)
+    if ver != SPATIAL_BLOB_VERSION or flags != 0 or sr != rate or ch != 12 or blob_board != board:
+        raise Failed(f"spatial blob header mismatch (v={ver} sr={sr} ch={ch} board={blob_board!r})")
+    if (zlib.crc32(data[:-4]) & 0xFFFFFFFF) != want_crc:
+        raise Failed("spatial blob CRC mismatch")
+    return hashlib.sha256(data).hexdigest(), data
+
+
+def spatial_step(args, p):
+    """Optional 7.1.4 spatial audio sink for multi-speaker Macs, completely
+    isolated from speaker protection. Skips mono Macs (amps < 2) and Macs
+    whose bundle does not advertise spatial playback (spatial-compile rc=4)."""
+    import gen
+
+    live = not p.root
+    hw = wiring.read_dt(args.dt)
+    spk = next((l for l in hw.get("links", []) if "Speaker" in l.get("name", "")), None)
+    if not spk or len(spk.get("codecs", [])) < 2:
+        if os.path.exists(p.spatial) or os.path.exists(p.spatial_state):
+            spatial_clear(p)
+            for f in (p.spatial_report, p.spatial_state):
+                unlink(f)
+        return None
+    bind = read_kv(p.bind)
+    conf = read_kv(p.conf)
+    if bind.get("result") != "pass" or bind.get("voicing_pre") != "true" or not conf.get("SGV2_USER"):
+        spatial_clear(p)
+        return None
+    board = board_of(args.dt)
+    key = conf.get("SGV2_MACHINE") or hw.get("board", board)
+    model = hw.get("model") or key
+    rec = {"result": "refused", "board": board, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "detail": ""}
+    try:
+        override = read_kv(p.override)
+        _, sargs = source_args(args, override)
+        cli = tuning_cli(args)
+        ensure_dir(p.state, 0o755, live)
+        tmp = p.spatial + ".new"
+        unlink(tmp)
+        r = subprocess.run([cli, "spatial-compile", *sargs, "-o", tmp],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode == 4:
+            rec.update(result="absent", detail="bundle does not advertise built-in speaker spatial playback")
+            spatial_clear(p)
+        elif r.returncode != 0:
+            raise Failed((r.stderr or r.stdout or f"exit {r.returncode}").strip()[-300:])
+        else:
+            sha, data = validate_spatial_blob(tmp, board)
+            os.chmod(tmp, 0o600)
+            os.rename(tmp, p.spatial)
+            ensure_dir(p.run_dir, 0o755, live)
+            pw_dir = os.path.join(p.spatial_graph, "pipewire")
+            for d in (p.graph, p.spatial_graph, pw_dir):
+                os.makedirs(d, mode=0o755, exist_ok=True)
+                os.chmod(d, 0o755)
+            pw_file = os.path.join(pw_dir, gen.SPATIAL_PIPEWIRE.format(key))
+            unlink(p.spatial_state)
+            write_atomic(p.spatial_published, data)
+            write_atomic(pw_file, gen.spatial_pipewire_conf(key, model, 48000, f"the device tree of {board}"))
+            uid = conf.get("SGV2_UID") or str(pwd.getpwnam(conf["SGV2_USER"]).pw_uid)
+            write_atomic(p.spatial_state, f"result=pass\nuser={conf['SGV2_USER']}\nuid={uid}\nsha256={sha}\npipewire={os.path.basename(pw_file)}\n")
+            rec.update(result="pass", sha256=sha, detail="provisioned 7.1.4 spatial sink")
+            log(f"spatial: provisioned {board}: blob {sha[:12]}, sink sgv2.spatial.{key}")
+    except Exception as e:  # noqa: BLE001
+        rec.update(result="refused", detail=str(e))
+        spatial_clear(p)
+        if os.path.isdir(p.spatial_graph):
+            write_atomic(p.spatial_state, "result=refused\n")
+        log(f"spatial: refused on {board} (speakers unaffected): {e}")
+    try:
+        os.makedirs(p.state, exist_ok=True)
+        write_atomic(p.spatial_report, json.dumps(rec, indent=1) + "\n", mode=0o600)
+    except OSError:
+        pass
     return rec
 
 
@@ -1333,6 +1458,7 @@ def cmd_graph_user(args, p):
         for d in ("pipewire", "wireplumber"):
             for f in sorted(glob.glob(os.path.join(p.graph, d, "*.conf"))):
                 want[(d, os.path.basename(f))] = f
+        want.update(spatial_ready(p, os.getuid()))
     # The built-in microphone's graph, whatever the speakers' state: both of
     # its files for the user it is provisioned for, or neither
     mic = mic_ready(p, os.getuid())

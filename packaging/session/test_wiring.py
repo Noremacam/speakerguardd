@@ -2494,6 +2494,18 @@ class Capabilities(unittest.TestCase):
             with mock.patch.object(wiring, "live_card", return_value=None), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(wiring.main(["caps", "--hw", hwp, "--live"]), 2)
 
+    def test_spatial_pipewire_conf_and_manifest_uri(self):
+        conf = gen.spatial_pipewire_conf("j616", "MacBook Pro J616", 48000)
+        self.assertIn('plugin = "https://aurora-silicon.org/lv2/sgv2#spatial-12ch"', conf)
+        self.assertIn("audio.channels     = 12", conf)
+        self.assertIn(gen.SPATIAL_POSITIONS, conf)
+        self.assertIn('target.object      = "sgv2.voicing.j616"', conf)
+        self.assertIn(f'node.loop.name     = "{gen.SPEAKER_LOOP_NAME}"', conf)
+        self.assertIn(f'node.loop.class    = "{gen.SPEAKER_LOOP_CLASS}"', conf)
+        self.assertIn(f"priority.session   = {gen.SPATIAL_PRIORITY}", conf)
+        with open(os.path.join(HERE, "..", "..", "crates", "sgv2-lv2", "lv2", "sgv2.lv2", "manifest.ttl")) as f:
+            self.assertIn("https://aurora-silicon.org/lv2/sgv2#spatial-12ch", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

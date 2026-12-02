@@ -1276,6 +1276,26 @@ class IdleWatch(unittest.TestCase):
         self.assertTrue(sgs.report_needed(True, (False, True, "0123456789abcdef", False, False), key, True))
         self.assertTrue(sgs.report_needed(True, key, key, True, force=True))
 
+    def test_spatial_filter_chain_upstream_of_voicing_walks_to_client(self):
+        g, _, s = build("j616", linked=True)
+        v_out = g.node_id("effect_output.j616-convolver")
+        g.objs[v_out]["info"]["props"]["node.link-group"] = "fc.voicing"
+        v_in = g.node("sgv2.voicing.j616", state="running", group="fc.voicing")
+        v_in_p = g.port(v_in, "in", "FL")
+        sp_in = g.node("sgv2.spatial.j616", state="running", group="fc.spatial")
+        sp_out = g.node("sgv2.spatial.j616.out", state="running", group="fc.spatial")
+        sp_in_p = g.port(sp_in, "in", "FL")
+        sp_out_p = g.port(sp_out, "out", "FL")
+        g.link(sp_out_p, v_in_p)
+        self.assertEqual(s.clients(g), set())
+        self.assertFalse(s.playing(g))
+        self.assertEqual(s.check(g), (True, True))
+        client = g.node("mpv", state="running")
+        g.link(g.port(client, "out", "FL"), sp_in_p)
+        self.assertEqual(s.clients(g), {client})
+        self.assertTrue(s.playing(g))
+        self.assertEqual(s.check(g), (True, True))
+
 
 if __name__ == "__main__":
     unittest.main()
