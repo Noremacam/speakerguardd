@@ -839,13 +839,15 @@ def speakers_name(c):
     """The voicing sink's name, the only speaker node desktops list: what
     macOS calls the Mac's speakers ("MacBook Air Speakers"), from the
     device tree (wiring.family_name)."""
-    return f"{c['family']} Speakers" if c.get("family") else f"{c['name']} speakers"
+    family = c.get("family") or wiring.family_name(None, c.get("name"))
+    return f"{family} Speakers" if family else f"{c['name']} speakers"
 
 
 def mic_name(d):
     """The processed microphone's name, as macOS calls the Mac's built-in
     microphone ("MacBook Air Microphone")."""
-    return f"{d['family']} Microphone" if d.get("family") else "Built-in Microphone"
+    family = d.get("family") or wiring.family_name(d.get("machine_model"), d.get("kind"))
+    return f"{family} Microphone" if family else "Built-in Microphone"
 
 
 def mic_names(k):
@@ -886,7 +888,7 @@ context.objects = [
         args = {{
             factory.name           = api.alsa.pcm.source
             node.name              = "{n['raw']}"
-            node.description       = "{mic_name(d)} array (raw channels)"
+            node.description       = "{mic_name(d)} raw array (internal)"
             # Internal: the filter below captures it by name; desktops and
             # apps list only the processed source.
             media.class            = "Audio/Source/Internal"
@@ -897,7 +899,7 @@ context.objects = [
             audio.rate             = {d['rate']}
             audio.channels         = {ch}
             audio.position         = {aux(ch)}
-            # Listed, never the default while any other source exists.
+            # Internal: never listed or chosen as a user default.
             priority.driver        = {MIC_RAW_PRIORITY}
             priority.session       = {MIC_RAW_PRIORITY}
             channelmix.disable     = true

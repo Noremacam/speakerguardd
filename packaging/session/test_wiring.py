@@ -1567,6 +1567,23 @@ class Microphones(unittest.TestCase):
             d = gen.mic_machine(m) if fx.get("mic") else None
             if d:
                 self.assertEqual(gen.mic_name(d), f"{family} Microphone", m)
+        # Cached selfcheck.json records written before the family field was
+        # added still strip trailing board codenames on upgrade.
+        self.assertEqual(gen.speakers_name({"name": "MacBook Air J615"}), "MacBook Air Speakers")
+        self.assertEqual(gen.speakers_name({"name": "MacBook Pro J616"}), "MacBook Pro Speakers")
+        self.assertEqual(gen.mic_name({"kind": "MacBook Air J615"}), "MacBook Air Microphone")
+
+    def test_static_mic_confs_hide_raw_nodes(self):
+        mic_dir = os.path.join(gen.PKG, "pipewire")
+        files = sorted(f for f in os.listdir(mic_dir) if f.startswith("sgv2-mic-") and f.endswith(".conf"))
+        self.assertTrue(files)
+        for name in files:
+            text = open(os.path.join(mic_dir, name)).read()
+            self.assertEqual(text.count('media.class            = "Audio/Source/Internal"'), 1, name)
+            self.assertEqual(text.count('media.class        = "Audio/Source"'), 1, name)
+            self.assertNotIn("raw channels", text, name)
+            self.assertNotIn("# Listed,", text, name)
+            self.assertNotIn("Built-in Microphone", text, name)
 
     def test_the_graph_is_the_arrays(self):
         for m in self.with_mic():
