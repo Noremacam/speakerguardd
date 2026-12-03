@@ -119,6 +119,18 @@
         "evidence": "j713 ladder 2026-11-25 19:35 EST: 39,275 records, lost=0, health_or=0x0, 0 amp/TDM faults (0,0,0 across all 4 sn012776 amps); woofer coil max 102.15 / 100.51 C (1.669 / 1.595 W), tweeter coil max 133.28 / 133.42 C (0.407 / 0.400 W), LSM2 limiter held -1.09 dB equilibrium at ~132.5 C; mic capture -31.5 / -33.1 dBFS; kill -9 withdrew protection at once (1 start refused), restored saved thermal state, and re-granted lease in 1.415 s"
       }
     ],
+    "AID39": [
+      {
+        "date": "2026-12-03",
+        "board": "j704",
+        "what": "slider 0.3 / 0.6 / 1.0 ladder for 60 / 60 / 300 s (-8.08 dBFS RMS stereo pink noise) through sgv2.voicing.j704 -> 6ch-vi (spp3), built-in mic capture (sgv2.mic.j704), supervisor kill -9 at 270.1 s (+150 s of 1.0 hold); speakerguardd-v2 1.0.0alpha.2-20 (eccb71c2) on linux-aurora 7.3.0.aurora1-51 with upstream t8142-j704 DTB and Aura 1.0.0b19-1 (macOS 27.2 26B123 AID39 tuning via aurora-speaker-upgrade 0.1-0.36)",
+        "covers": [
+          "loud-step",
+          "thermal-ramp"
+        ],
+        "evidence": "j704 ladder 2026-12-03 03:50 UTC: 39,686 records, lost=0, health_or=0x0, sense_delay 1568..1664, 0 amp/TDM faults (0,0,0 across all 6 sn012776 amps before/during/after); woofer open-loop coil max 127.98 / 127.94 / 127.98 / 127.94 C (mag max 89.87 / 89.49 C, modeled power max 8.449 / 8.627 W), closed-loop fresh max 112.59 / 112.71 / 110.92 / 112.42 C with SPP3 limiter holding -1.07 dB; tweeter open-loop coil max 138.86 / 136.04 C (mag max 101.00 / 99.44 C, modeled power max 3.341 / 3.051 W, closed-loop idle) with SPP3 limiter holding -2.03 dB; aligned coil resistance across all 6 channels before (4.739 / 4.755 / 4.765 / 4.799 / 3.725 / 3.792 ohm) and after kill -9 (4.762 / 4.753 / 4.807 / 4.820 / 3.725 / 3.792 ohm); built-in mic RMS -45.37 / -34.32 / -23.14 dBFS at 0.3 / 0.6 / 1.0; kill -9 at 270.1 s withdrew protection at once (0.007 s, owner gone), restored saved thermal state (1 s ago), and re-granted lease in 1.302 s; idle released cleanly to Speaker Protection=0, 0 kernel audio/TDM/DART errors"
+      }
+    ],
     "AID41": [
       {
         "date": "2026-11-24",
