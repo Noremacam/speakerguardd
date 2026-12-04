@@ -434,6 +434,7 @@ def pipewire_conf(m, c, w, source=None, voicing_pre=None):
     if sense:
         sense_obj = f"""
     {{   factory = adapter
+        flags = [ nofail ]
         args = {{
             factory.name           = api.alsa.pcm.source
             node.name              = "{n['sense']}"
@@ -489,6 +490,7 @@ context.properties = {{
 
 context.objects = [
     {{   factory = adapter
+        flags = [ nofail ]
         args = {{
             factory.name           = api.alsa.pcm.sink
             node.name              = "{n['speaker']}"
@@ -528,6 +530,7 @@ context.objects = [
         }}
     }}{sense_obj}
     {{   factory = adapter
+        flags = [ nofail ]
         args = {{
             factory.name           = support.null-audio-sink
             node.name              = "{n['hold']}"
