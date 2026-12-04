@@ -1477,8 +1477,12 @@ def cmd_graph_user(args, p):
                 continue
             target = os.readlink(path)
             if target.startswith(prefixes) and keep.get((d, n)) != target:
-                unlink(path)
-                log(f"removed {path}")
+                try:
+                    unlink(path)
+                except OSError as e:
+                    log(f"cannot remove {path} ({e}): leaving it")
+                else:
+                    log(f"removed {path}")
         for (dd, n), target in want.items():
             if dd != d:
                 continue
@@ -1488,8 +1492,12 @@ def cmd_graph_user(args, p):
             if os.path.lexists(path):
                 log(f"{path} exists and is not speakerguardd's: leaving it, so the graph does not load")
                 continue
-            os.makedirs(cdir, exist_ok=True)
-            os.symlink(target, path)
+            try:
+                os.makedirs(cdir, exist_ok=True)
+                os.symlink(target, path)
+            except OSError as e:
+                log(f"cannot link {path} ({e}): leaving {d} configuration unchanged")
+                break
             log(f"linked {path}")
     if mic and not link_pair(mic, dirs):
         mic = {}
@@ -1532,8 +1540,12 @@ def unlink_pair(pair, dirs, why):
     for (d, n), target in pair.items():
         path = os.path.join(dirs.get(d, ""), n)
         if d in dirs and os.path.islink(path) and os.readlink(path) == target:
-            unlink(path)
-            log(f"removed {path}")
+            try:
+                unlink(path)
+            except OSError as e:
+                log(f"cannot remove {path} ({e}): leaving it")
+            else:
+                log(f"removed {path}")
     log(f"{why}: no speakerguardd microphone graph for this session (both files or neither)")
     return False
 
