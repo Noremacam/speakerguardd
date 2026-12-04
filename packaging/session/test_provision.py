@@ -726,6 +726,59 @@ class Graph(Base):
         self.assertTrue(os.path.islink(os.path.join(d, "20-link.conf")))
         self.assertTrue(os.path.exists(os.path.join(d, "10-mine.conf")))
 
+    def test_unwritable_home_does_not_fail(self):
+        """A greeter or system user with an unwritable HOME (such as HOME=/)
+        cannot create ~/.config, so graph-user logs the error and exits 0
+        instead of crashing speakerguardd-v2-graph.service."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        self.provisioned()
+        # Non-seat user (like a display-manager greeter with HOME=/).
+        conf = open(self.p.conf).read().replace(f"SGV2_UID={ME.pw_uid}", f"SGV2_UID={ME.pw_uid + 1}")
+        prov.write_atomic(self.p.conf, conf)
+        ro_root = os.path.join(self.t, "ro-home")
+        os.makedirs(ro_root)
+        os.chmod(ro_root, 0o555)
+        old_xdg = os.environ.pop("XDG_CONFIG_HOME", None)
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = ro_root
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 0)
+            self.assertIn("cannot link", err.getvalue())
+            self.assertIn("no speaker graph here", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(ro_root, ".config")))
+        finally:
+            os.chmod(ro_root, 0o755)
+            if old_xdg is not None:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
+            if old_home is not None:
+                os.environ["HOME"] = old_home
+            else:
+                os.environ.pop("HOME", None)
+
+    def test_unwritable_existing_dir_handles_stale_link_removal(self):
+        """If an existing user conf.d directory becomes read-only, failing to
+        remove a stale link logs and exits 0 rather than raising."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        home = self.provisioned()
+        self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+        conf = open(self.p.conf).read().replace(f"SGV2_UID={ME.pw_uid}", f"SGV2_UID={ME.pw_uid + 1}")
+        prov.write_atomic(self.p.conf, conf)
+        pwd = os.path.join(home, "pipewire", "pipewire.conf.d")
+        os.chmod(pwd, 0o555)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 0)
+            self.assertIn("cannot remove", err.getvalue())
+        finally:
+            os.chmod(pwd, 0o755)
+
     def test_activate_while_the_switch_test_is_deferred(self):
         """Before login with the switch test deferred: no graph (an earlier
         one is removed), the seat user's session gets the raw-PCM rules
