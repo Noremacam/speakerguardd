@@ -2560,6 +2560,23 @@ class Capabilities(unittest.TestCase):
         with open(os.path.join(HERE, "..", "..", "crates", "sgv2-lv2", "lv2", "sgv2.lv2", "manifest.ttl")) as f:
             self.assertIn("https://aurora-silicon.org/lv2/sgv2#spatial-12ch", f.read())
 
+    def test_pipewire_adapters_and_modules_are_nofail(self):
+        """Every generated PipeWire adapter object and filter-chain module must
+        carry flags = [ nofail ] so PipeWire starts even when the session cannot
+        open the speaker or microphone ALSA card (for example a headless login
+        without a seat ACL)."""
+        for path, text in gen.outputs():
+            if not path.endswith(".conf") or "/pipewire/" not in path.replace(os.sep, "/"):
+                continue
+            adapters = re.findall(r"\{\s*factory\s*=\s*adapter\b(.*?)args\s*=", text, flags=re.S)
+            self.assertTrue(adapters, f"expected adapter objects in {path}")
+            for block in adapters:
+                self.assertRegex(block, r"flags\s*=\s*\[\s*nofail\s*\]", f"adapter missing nofail in {path}")
+            modules = re.findall(r"\{\s*name\s*=\s*libpipewire-module-filter-chain\b(.*?)args\s*=", text, flags=re.S)
+            self.assertTrue(modules, f"expected filter-chain modules in {path}")
+            for block in modules:
+                self.assertRegex(block, r"flags\s*=\s*\[\s*nofail\s*\]", f"module missing nofail in {path}")
+
 
 if __name__ == "__main__":
     unittest.main()
