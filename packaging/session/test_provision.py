@@ -779,6 +779,49 @@ class Graph(Base):
         finally:
             os.chmod(pwd, 0o755)
 
+    def test_seat_user_skips_graph_when_raw_rule_cannot_link(self):
+        """For the seat user, link the WirePlumber raw-PCM rule before the
+        PipeWire speaker graph, and skip (and clean up) the speaker graph if
+        the raw rule cannot be linked so the session never gets a speaker
+        graph without the raw-PCM hide rule."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        home = self.provisioned()
+        pwd = os.path.join(home, "pipewire", "pipewire.conf.d")
+        wpd = os.path.join(home, "wireplumber", "wireplumber.conf.d")
+        os.makedirs(pwd)
+        os.makedirs(wpd)
+        # Seed a previously linked speaker graph in pipewire.conf.d to ensure
+        # it is also removed if wireplumber.conf.d is now read-only without
+        # the raw rule linked.
+        pw_graph = os.path.join(pwd, "sgv2-j316.conf")
+        os.symlink(os.path.join(self.p.graph, "pipewire", "sgv2-j316.conf"), pw_graph)
+        os.chmod(wpd, 0o555)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 0)
+            self.assertIn("cannot link", err.getvalue())
+            self.assertIn("skipping speaker graph", err.getvalue())
+            self.assertFalse(os.path.lexists(os.path.join(wpd, "59-sgv2-raw.conf")))
+            self.assertFalse(os.path.lexists(pw_graph))
+        finally:
+            os.chmod(wpd, 0o755)
+        # With wireplumber.conf.d writable again and pipewire.conf.d read-only,
+        # the raw rule still links cleanly even though the PipeWire graph fails.
+        os.chmod(pwd, 0o555)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.islink(os.path.join(wpd, "59-sgv2-raw.conf")))
+            self.assertFalse(os.path.lexists(pw_graph))
+            self.assertIn("cannot link", err.getvalue())
+        finally:
+            os.chmod(pwd, 0o755)
+
     def test_activate_while_the_switch_test_is_deferred(self):
         """Before login with the switch test deferred: no graph (an earlier
         one is removed), the seat user's session gets the raw-PCM rules
