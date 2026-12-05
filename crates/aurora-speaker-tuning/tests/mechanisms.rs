@@ -178,3 +178,41 @@ fn cli_mechanisms_and_compile_refusal_report_all_missing_mechanisms() {
     let clean_json: serde_json::Value = serde_json::from_slice(&ok.stdout).unwrap();
     assert_eq!(clean_json["mechanisms"], serde_json::json!([]));
 }
+
+#[test]
+fn cli_lsm2_mitigation_disabled_reports_mechanism_and_refuses_compile() {
+    let files = lsm2_files(|m| {
+        m.insert(id::controller(id::C_ENABLE_MITIGATION), 0.0);
+    });
+    let dir = scratch("m-cli-lsm2-no-mitigation");
+    write_dir(&dir, &files, &manifest_json(&files, "25G83"));
+
+    let bin = env!("CARGO_BIN_EXE_aurora-speaker-tuning");
+    let out = std::process::Command::new(bin).args(["mechanisms", "--json"]).arg(&dir).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["mechanisms"], serde_json::json!(["mitigation disabled"]));
+
+    let blob_out = dir.join("out.bin");
+    let comp = std::process::Command::new(bin)
+        .args(["compile", "--board", "j413", "--unit-id", &test_unit()])
+        .arg(&dir)
+        .arg("-o")
+        .arg(&blob_out)
+        .output()
+        .unwrap();
+    assert_eq!(comp.status.code(), Some(1));
+    assert!(!blob_out.exists());
+    let stderr = String::from_utf8_lossy(&comp.stderr);
+    assert!(stderr.contains("mitigation disabled"), "compile stderr missing mitigation disabled: {stderr}");
+
+    // Also report missing thermal axes when both power and temperature control are off.
+    let no_thermal = load(
+        &lsm2_files(|m| {
+            m.insert(id::controller(id::C_CONTROL_POWER), 0.0);
+            m.insert(id::controller(id::C_CONTROL_TEMPERATURE), 0.0);
+        }),
+        "m-lsm2-no-thermal",
+    );
+    assert_eq!(mechanisms::unsupported(&no_thermal).unwrap(), vec!["no thermal axis enabled"]);
+}

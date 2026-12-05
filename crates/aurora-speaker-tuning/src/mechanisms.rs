@@ -144,6 +144,13 @@ fn collect_lsm2_base(
     };
     let power_axis_only = static_release && !control_power;
 
+    if get(id::controller(id::C_ENABLE_MITIGATION))? == 0.0 {
+        push_unique(out, "mitigation disabled".to_owned());
+    }
+    let control_temperature = get(id::controller(id::C_CONTROL_TEMPERATURE))? != 0.0;
+    if !control_power && !control_temperature {
+        push_unique(out, "no thermal axis enabled".to_owned());
+    }
     if get(id::controller(id::C_USE_FAST_PEAK))? != 0.0 {
         push_unique(out, "UseFastPeakSampleControl".to_owned());
     }
