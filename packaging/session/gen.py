@@ -68,8 +68,8 @@ def load_gate():
     raise FileNotFoundError("gate.json: none of " + ", ".join(((env,) if env else ()) + GATE_PATHS))
 
 
-def qualification_policy(board, units, gate=None):
-    """Build-wide parity plus board policy. An allow never replaces proofs."""
+def board_policy(board, gate=None):
+    """Board-level policy from gate.json (deny / malformed policy checks)."""
     gate = load_gate() if gate is None else gate
     overrides = gate.get("board_overrides", {})
     denied = gate.get("denied_boards", [])
@@ -80,6 +80,12 @@ def qualification_policy(board, units, gate=None):
         raise wiring.Refused(f"{board} is denied by board policy")
     if override not in (None, "allow"):
         raise wiring.Refused(f"invalid board override for {board}")
+
+
+def qualification_policy(board, units, gate=None):
+    """Build-wide parity plus board policy. An allow never replaces proofs."""
+    gate = load_gate() if gate is None else gate
+    board_policy(board, gate)
     parity = gate.get("units_at_parity", [])
     if not isinstance(parity, list) or any(u not in wiring.PROTECTION_UNITS for u in parity):
         raise wiring.Refused("malformed build parity policy")
@@ -322,6 +328,12 @@ def voicing_conf(m, c, w):
                node.name = "sgv2.voicing.{m}"
                node.description = "{speakers_name(c)}"
                media.class = "Audio/Sink"
+               # The sink the user sees. A filter-chain sink defaults to
+               # node.virtual, and pipewire-pulse then reports it without
+               # PA_SINK_HARDWARE, which desktop volume panels drop as a
+               # virtual device. The microphone source below opts out the
+               # same way.
+               node.virtual = false
                device.icon-name = "audio-speakers"
                audio.rate = {c['rate']}
                # Held at the PCM rate like the amps' sink: while the amps
@@ -331,6 +343,16 @@ def voicing_conf(m, c, w):
                node.force-rate = {c['rate']}
                audio.channels = 2
                audio.position = [ FL FR ]
+               # PipeWire's filter-graph omits softMute/softVolumes when a Props
+               # update repeats the current mute or channelVolumes (e.g.
+               # `wpctl set-mute 0` when already unmuted), causing audioconvert
+               # to clear have_soft_volume and apply channelVolumes a second
+               # time ahead of voicing:volume. Pin channelmix gain to unity so
+               # audioconvert never attenuates or boosts the stream; mute still
+               # zeroes output in channelmix, and voicing:volume owns volume
+               # attenuation (including silencing at 0.0).
+               channelmix.min-volume = 1.0
+               channelmix.max-volume = 1.0
                priority.session = 1000
                node.loop.name = "{SPEAKER_LOOP_NAME}"
                node.loop.class = "{SPEAKER_LOOP_CLASS}"
@@ -808,6 +830,8 @@ context.modules = [
                 node.name          = "sgv2.spatial.{m}"
                 node.description   = "{desc}"
                 media.class        = "Audio/Sink"
+                # The sink the user sees; see the voicing sink above.
+                node.virtual       = false
                 device.icon-name   = "audio-speakers"
                 audio.rate         = {rate}
                 node.force-rate    = {rate}

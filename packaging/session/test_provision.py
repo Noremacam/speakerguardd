@@ -394,9 +394,10 @@ class Provision(Base):
         self.assert_closed("no usable speaker tuning bundle")
 
     def test_fails_closed_without_a_seat_user(self):
-        self.patch(prov, "regular_users", lambda rng: ["alice", "bob"])
-        self.assertEqual(self.run_(), 1)
-        self.assert_closed("no seat user: 2 regular users (alice, bob)")
+        for users, desc in (([], "0 regular users (none)"), (["alice", "bob"], "2 regular users (alice, bob)")):
+            self.patch(prov, "regular_users", lambda rng, u=users: u)
+            self.assertEqual(self.run_(), prov.EXIT_NO_SEAT)
+            self.assert_closed(f"no seat user: {desc}")
 
     def test_fails_closed_without_a_card(self):
         def nocard(hw, want, wait, **kw):
@@ -477,7 +478,7 @@ class Seat(Base):
             f.write("[Autologin]\nSession=plasma\nUser=chloe\n")
         self.assertEqual(prov.autologin_user(etc), "chloe")
 
-    def seat_change(self, is_enabled, show):
+    def seat_change(self, is_enabled, show, seat_pending=False, symlink=False):
         """seat0 changes to a regular user nobody provisioned (the first
         login on a fresh install). `is_enabled` is `systemctl is-enabled`'s
         exit status, `show` the unit's `systemctl show` properties. The
@@ -495,11 +496,45 @@ class Seat(Base):
         self.patch(prov, "seat0_user", lambda rng: "alice")
         self.patch(prov.subprocess, "run", run)
         os.makedirs(self.p.state, exist_ok=True)
-        self.assertEqual(prov.cmd_seat(self.args("seat"), self.p), 0)
+        marker = os.path.join(self.t, "seat-pending")
+        if os.path.lexists(marker):
+            os.unlink(marker)
+        if symlink:
+            target = os.path.join(self.t, "seat-target")
+            with open(target, "w") as f:
+                f.write("pending\n")
+            os.symlink(target, marker)
+        elif seat_pending:
+            with open(marker, "w") as f:
+                f.write("pending\n")
+        a = self.args("seat")
+        a.seat_pending = marker
+        a.upgrade_unit = prov.UPGRADE_UNIT
+        self.assertEqual(prov.cmd_seat(a, self.p), 0)
         return calls
 
-    def restarted(self, calls):
-        return ["systemctl", "restart", "--no-block", "speakerguardd.service"] in calls
+    def restarted(self, calls, unit="speakerguardd.service"):
+        return ["systemctl", "restart", "--no-block", unit] in calls
+
+    def test_seat_retries_pending_upgrade_on_first_login(self):
+        # Enabled (Fedora preset) and WantedBy-only (Arch): retry the boot upgrade
+        # rather than restarting the supervisor directly.
+        calls = self.seat_change(0, {}, seat_pending=True)
+        self.assertTrue(self.restarted(calls, prov.UPGRADE_UNIT))
+        self.assertFalse(self.restarted(calls))
+        calls = self.seat_change(1, {"LoadState": "loaded", "UnitFileState": "disabled",
+                                     "WantedBy": "multi-user.target", "RequiredBy": ""}, seat_pending=True)
+        self.assertTrue(self.restarted(calls, prov.UPGRADE_UNIT))
+        self.assertFalse(self.restarted(calls))
+        # Disabled or masked upgrade unit: never started.
+        calls = self.seat_change(1, {"LoadState": "loaded", "UnitFileState": "disabled",
+                                     "WantedBy": "", "RequiredBy": ""}, seat_pending=True)
+        self.assertFalse(self.restarted(calls, prov.UPGRADE_UNIT))
+        self.assertFalse(self.restarted(calls))
+        # A symlink marker is ignored (falls back to normal supervisor restart).
+        calls = self.seat_change(0, {}, symlink=True)
+        self.assertFalse(self.restarted(calls, prov.UPGRADE_UNIT))
+        self.assertTrue(self.restarted(calls))
 
     def test_seat_restarts_a_unit_the_package_wants_without_enabling_it(self):
         # Arch (alarm-aurora): pacman applies no presets, so the package ships
@@ -819,6 +854,83 @@ class Graph(Base):
             self.assertTrue(os.path.islink(os.path.join(wpd, "59-sgv2-raw.conf")))
             self.assertFalse(os.path.lexists(pw_graph))
             self.assertIn("cannot link", err.getvalue())
+        finally:
+            os.chmod(pwd, 0o755)
+
+    def test_seat_user_skips_graph_when_raw_rule_source_missing(self):
+        """If the generated raw-PCM WirePlumber rule source is missing or
+        unreadable, graph-user skips the speaker graph and removes any stale
+        managed speaker-graph symlinks rather than leaving the graph active
+        without the raw-PCM hide rule."""
+        home = self.provisioned()
+        pwd = os.path.join(home, "pipewire", "pipewire.conf.d")
+        wpd = os.path.join(home, "wireplumber", "wireplumber.conf.d")
+        os.makedirs(pwd)
+        os.makedirs(wpd)
+        pw_graph = os.path.join(pwd, "sgv2-j316.conf")
+        wp_graph = os.path.join(wpd, "60-sgv2-j316.conf")
+        os.symlink(os.path.join(self.p.graph, "pipewire", "sgv2-j316.conf"), pw_graph)
+        os.symlink(os.path.join(self.p.graph, "wireplumber", "60-sgv2-j316.conf"), wp_graph)
+        os.unlink(os.path.join(self.p.raw, "59-sgv2-raw.conf"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+        self.assertEqual(rc, 0)
+        self.assertIn("source is unavailable", err.getvalue())
+        self.assertIn("skipping speaker graph", err.getvalue())
+        self.assertFalse(os.path.lexists(os.path.join(wpd, "59-sgv2-raw.conf")))
+        self.assertFalse(os.path.lexists(pw_graph))
+        self.assertFalse(os.path.lexists(wp_graph))
+
+    def test_seat_user_fails_closed_when_unprotected_speaker_link_cannot_be_removed(self):
+        """When raw-PCM protection is unavailable and a stale managed
+        speaker-graph symlink cannot be removed, graph-user exits non-zero
+        instead of returning success with an unprotected speaker graph."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        home = self.provisioned()
+        pwd = os.path.join(home, "pipewire", "pipewire.conf.d")
+        wpd = os.path.join(home, "wireplumber", "wireplumber.conf.d")
+        os.makedirs(pwd)
+        os.makedirs(wpd)
+        pw_graph = os.path.join(pwd, "sgv2-j316.conf")
+        os.symlink(os.path.join(self.p.graph, "pipewire", "sgv2-j316.conf"), pw_graph)
+        os.chmod(wpd, 0o555)
+        os.chmod(pwd, 0o555)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 1)
+            self.assertIn("skipping speaker graph", err.getvalue())
+            self.assertIn("cannot remove", err.getvalue())
+            self.assertIn("raw-PCM protection is unavailable", err.getvalue())
+            self.assertFalse(os.path.lexists(os.path.join(wpd, "59-sgv2-raw.conf")))
+            self.assertTrue(os.path.islink(pw_graph))
+        finally:
+            os.chmod(pwd, 0o755)
+            os.chmod(wpd, 0o755)
+
+    def test_seat_user_fails_closed_when_raw_source_missing_and_speaker_link_stuck(self):
+        """Missing raw rule source combined with an unremovable managed
+        speaker-graph symlink also exits non-zero."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        home = self.provisioned()
+        pwd = os.path.join(home, "pipewire", "pipewire.conf.d")
+        os.makedirs(pwd)
+        pw_graph = os.path.join(pwd, "sgv2-j316.conf")
+        os.symlink(os.path.join(self.p.graph, "pipewire", "sgv2-j316.conf"), pw_graph)
+        os.unlink(os.path.join(self.p.raw, "59-sgv2-raw.conf"))
+        os.chmod(pwd, 0o555)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prov.cmd_graph_user(self.args("graph-user"), self.p)
+            self.assertEqual(rc, 1)
+            self.assertIn("source is unavailable", err.getvalue())
+            self.assertIn("cannot remove", err.getvalue())
+            self.assertTrue(os.path.islink(pw_graph))
         finally:
             os.chmod(pwd, 0o755)
 
@@ -1297,6 +1409,156 @@ class SessionStopStart(unittest.TestCase):
         self.assertFalse(os.path.exists(self.p.session_stopped))
         self.assertEqual(m.verbs(), [])
 
+    def test_failed_graph_unit_blocks_session_start_and_preserves_retry(self):
+        m = FakeUserManager(active=self.ALL)
+        real = m.__call__
+        fail_graph = [True]
+
+        def mgr(user, *a, timeout=60):
+            if a[:2] == ("start", "speakerguardd-graph.service") and fail_graph[0]:
+                m.calls.append((m.now, a))
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="stale speaker graph link could not be removed")
+            return real(user, *a, timeout=timeout)
+        mgr.monotonic, mgr.sleep = m.monotonic, m.sleep
+        args = types.SimpleNamespace(graph_unit="speakerguardd-graph.service", start_wait=1.0)
+        with self.manager(mgr):
+            prov.session_stop(self.p, "u")
+            # First attempt fails: PipeWire stays down, exit code is 1, record stays for retry.
+            rc1 = prov.cmd_session_start(args, self.p)
+            self.assertEqual(rc1, 1)
+            self.assertTrue(os.path.exists(self.p.session_stopped))
+            self.assertEqual(prov.read_session_record(self.p)[0], "u")
+            starts = [c[1] for c in m.calls if c[1][0] == "start"]
+            self.assertEqual(starts, [("start", "speakerguardd-graph.service")])
+            self.assertTrue(all(m.state[u] == "inactive" for u in self.ALL))
+            # Transient error clears: second attempt retries from preserved record and succeeds.
+            fail_graph[0] = False
+            rc2 = prov.cmd_session_start(args, self.p)
+        self.assertEqual(rc2, 0)
+        self.assertFalse(os.path.exists(self.p.session_stopped))
+        self.assertTrue(all(m.state[u] == "active" for u in self.ALL))
+
+    def test_pipewire_requires_dropin_uses_installed_v2_unit_name(self):
+        # Without any installed graph unit file, no broken Requires= drop-in is written.
+        self.assertIsNone(prov.ensure_pipewire_graph_requirement(self.p))
+        self.assertFalse(os.path.exists(self.p.pipewire_graph_dropin))
+
+        # Fedora/ALARM install speakerguardd-v2-graph.service while keeping
+        # speakerguardd-provision unchanged: auto-detect and name that unit.
+        udir = os.path.join(self.p.root, "usr/lib/systemd/user")
+        os.makedirs(udir, exist_ok=True)
+        v2_unit = os.path.join(udir, "speakerguardd-v2-graph.service")
+        with open(v2_unit, "w") as f:
+            f.write("[Unit]\nDescription=test\n")
+        stub = os.path.join(self.p.root, "fake-provision")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(stub, 0o755)
+        self.assertEqual(
+            prov.ensure_pipewire_graph_requirement(
+                self.p, preferred="speakerguardd-graph.service", provision_bin=stub
+            ),
+            "speakerguardd-v2-graph.service",
+        )
+        with open(self.p.pipewire_graph_dropin) as f:
+            text = f.read()
+        self.assertNotIn("Requires=", text)
+        self.assertIn("After=speakerguardd-v2-graph.service", text)
+        self.assertIn(f'''ExecStartPre=/bin/sh -c 'test ! -x "$1" || exec "$1" graph-user --switch-test-wait 0' _ {stub}''', text)
+
+        # While installed, a failing graph-user blocks PipeWire (ExecStartPre exits 1).
+        import subprocess
+        cmd = ["/bin/sh", "-c", 'test ! -x "$1" || exec "$1" graph-user --switch-test-wait 0', "_", stub]
+        self.assertEqual(subprocess.run(cmd).returncode, 1)
+
+        # With a deferred self-check marker still present after the ordered graph
+        # unit already spent its wait, the pre-start check returns 0 immediately
+        # without re-waiting or hitting PipeWire's 90s start timeout.
+        os.makedirs(self.p.graph, exist_ok=True)
+        with open(self.p.deferred, "w") as f:
+            f.write("version=1\n")
+        t0 = time.monotonic()
+        real_prov = os.path.join(HERE, "speakerguardd-provision")
+        xdg = os.path.join(self.p.root, "xdg")
+        env = dict(os.environ, SGV2_PROVISION_ROOT=self.p.root, XDG_CONFIG_HOME=xdg)
+        r_def = subprocess.run(
+            ["/bin/sh", "-c", 'test ! -x "$1" || exec "$1" graph-user --switch-test-wait 0', "_", real_prov],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        elapsed = time.monotonic() - t0
+        self.assertEqual(r_def.returncode, 0, r_def.stderr)
+        self.assertLess(elapsed, 5.0)
+        os.unlink(self.p.deferred)
+
+        # If the package is erased without running any uninstall hook (both
+        # unit and provision executable vanish while the runtime drop-in stays),
+        # ExecStartPre self-disarms (exits 0) and has no dangling Requires=.
+        os.unlink(stub)
+        self.assertEqual(subprocess.run(cmd).returncode, 0)
+
+        # When the unsuffixed upstream unit is installed and preferred, prefer it.
+        os.unlink(v2_unit)
+        with open(os.path.join(udir, "speakerguardd-graph.service"), "w") as f:
+            f.write("[Unit]\nDescription=test\n")
+        self.assertEqual(
+            prov.ensure_pipewire_graph_requirement(self.p, preferred="speakerguardd-graph.service"),
+            "speakerguardd-graph.service",
+        )
+        with open(self.p.pipewire_graph_dropin) as f:
+            text = f.read()
+        self.assertNotIn("Requires=", text)
+        self.assertIn("After=speakerguardd-graph.service", text)
+
+        # Explicit cleanup still removes the drop-in when invoked without a unit.
+        os.unlink(os.path.join(udir, "speakerguardd-graph.service"))
+        self.assertIsNone(prov.ensure_pipewire_graph_requirement(self.p, preferred="speakerguardd-graph.service"))
+        self.assertFalse(os.path.exists(self.p.pipewire_graph_dropin))
+
+    def test_pipewire_requires_dropin_retries_failed_daemon_reload(self):
+        udir = os.path.join(self.p.root, "usr/lib/systemd/user")
+        os.makedirs(udir, exist_ok=True)
+        v2_unit = os.path.join(udir, "speakerguardd-v2-graph.service")
+        with open(v2_unit, "w") as f:
+            f.write("[Unit]\nDescription=test\n")
+        os.makedirs(self.p.graph, exist_ok=True)
+        rcs = [124, 0, 0]
+        calls = []
+
+        def mgr(user, *a, timeout=60):
+            calls.append((user, a))
+            return types.SimpleNamespace(returncode=rcs.pop(0), stdout="", stderr="")
+        mgr.monotonic, mgr.sleep = lambda: 0.0, lambda _: None
+
+        with self.manager(mgr):
+            # Pass 1: drop-in written, daemon-reload times out (rc=124).
+            self.assertEqual(
+                prov.ensure_pipewire_graph_requirement(self.p, user="u", reload_live=True),
+                "speakerguardd-v2-graph.service",
+            )
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(os.path.exists(self.p.pipewire_graph_reloaded))
+            # Pass 2: identical drop-in content still retries daemon-reload and succeeds.
+            self.assertEqual(
+                prov.ensure_pipewire_graph_requirement(self.p, user="u", reload_live=True),
+                "speakerguardd-v2-graph.service",
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(os.path.exists(self.p.pipewire_graph_reloaded))
+            # Pass 3: already reloaded for this user+unit, no redundant reload.
+            self.assertEqual(
+                prov.ensure_pipewire_graph_requirement(self.p, user="u", reload_live=True),
+                "speakerguardd-v2-graph.service",
+            )
+            self.assertEqual(len(calls), 2)
+            # Removing the unit removes the drop-in and reloads the live manager.
+            os.unlink(v2_unit)
+            self.assertIsNone(
+                prov.ensure_pipewire_graph_requirement(self.p, user="u", reload_live=True),
+            )
+            self.assertFalse(os.path.exists(self.p.pipewire_graph_dropin))
+            self.assertFalse(os.path.exists(self.p.pipewire_graph_reloaded))
+            self.assertEqual(len(calls), 3)
+
     def test_start_without_a_record_does_nothing(self):
         m = FakeUserManager(active=())
         with self.manager(m):
@@ -1507,20 +1769,67 @@ class Deactivate(Base):
 
 
 class Gate(Base):
-    def decide(self, iface="v2", gate_data=None, cmd="v2", card=None):
+    def decide(self, iface="v2", gate_data=None, cmd="v2", card=None, seat_pending=None):
         g = os.path.join(self.t, "gate.json")
         with open(g, "w") as f:
             json.dump(GATE if gate_data is None else gate_data, f)
         self.patch(gate, "kernel_interface", lambda wait, **kw: (iface, "AppleX") if iface else (None, card))
         self.patch(gate, "PROVISION_CONF", os.path.join(self.t, "provision.conf"))
         a = types.SimpleNamespace(gate=g, dt=self.dt, tuning_cli=self.cli, wait=0, state=self.p.state, cmd=cmd,
-                                  setting=os.path.join(self.t, "upgrade-interface"))
+                                  setting=os.path.join(self.t, "upgrade-interface"),
+                                  seat_pending=seat_pending or os.path.join(self.t, "absent-seat-pending"))
         v2, why = gate.decide(a)
         self.why = why
         if not v2:
             # whenever v2 does not run, nothing runs: never an older daemon
             self.assertIn(gate.FLOOR, why)
         return v2
+
+    def test_prepare_admits_seat_pending_upgrade_while_v2_stays_closed(self):
+        self.board("j999")
+        # Simulate an unswitched dual-kernel Mac whose IPSW bundle is not yet
+        # wired into provision.conf (back_to_floor restored provision.conf).
+        self.ctl({"dump_rc": 1})
+        marker = os.path.join(self.t, "seat-pending")
+        self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", cmd="v2", seat_pending=marker))
+        with open(marker, "w") as f:
+            f.write("2026-11-28T00:00:00+0000\n")
+        # Seat follower (prepare) may run on dual or v2-only kernels; supervisor (v2) stays closed.
+        self.assertTrue(self.decide(iface="dual", cmd="prepare", seat_pending=marker))
+        self.assertTrue(self.decide(iface="v2", cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", cmd="v2", seat_pending=marker))
+        self.assertFalse(self.decide(iface="v2", cmd="v2", seat_pending=marker))
+        # Legacy kernel or missing speaker card stays closed even with the marker.
+        self.assertFalse(self.decide(iface="legacy", cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface=None, cmd="prepare", seat_pending=marker))
+        # Symlink marker is refused.
+        link = os.path.join(self.t, "seat-pending-link")
+        os.symlink(marker, link)
+        self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=link))
+        # Unqualified board (tuning readable, policy refuses) stays refused even with seat-pending.
+        self.board("j998")
+        self.ctl({"board": "j998", "unit": "lsm2"})
+        self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="v2", cmd="prepare", seat_pending=marker))
+        self.ctl({"board": "j998", "unit": "spp3"})
+        denied = dict(GATE, denied_boards=["j998"])
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="prepare", seat_pending=marker))
+        # Explicit board deny and malformed board policy stay closed on prepare
+        # even when tuning lookup also fails with seat-pending present.
+        self.ctl({"dump_rc": 1})
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="v2", gate_data=denied, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="v2", seat_pending=marker))
+        override_deny = dict(GATE, board_overrides={"j998": "deny"})
+        self.assertFalse(self.decide(iface="dual", gate_data=override_deny, cmd="prepare", seat_pending=marker))
+        bad_override = dict(GATE, board_overrides={"j998": "bogus"})
+        self.assertFalse(self.decide(iface="dual", gate_data=bad_override, cmd="prepare", seat_pending=marker))
+        bad_denied = dict(GATE, denied_boards="j998")
+        self.assertFalse(self.decide(iface="dual", gate_data=bad_denied, cmd="prepare", seat_pending=marker))
+        override_allow = dict(GATE, board_overrides={"j998": "allow"})
+        self.assertTrue(self.decide(iface="dual", gate_data=override_allow, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", gate_data=override_allow, cmd="v2", seat_pending=marker))
 
     def checked(self, result="pass", **kw):
         sc = load("sc", "speakerguardd-selfcheck")
@@ -2985,6 +3294,8 @@ class Units(unittest.TestCase):
                 if l.startswith(("ExecStart=", "ExecStartPost=", "ExecStop=", "ExecStopPost=", "ExecCondition=")):
                     self.assertTrue(l.split("=", 1)[1].startswith("/usr/libexec/speakerguardd/"), l)
         self.assertIn("Before=pipewire.service wireplumber.service", self.unit("speakerguardd-graph.service"))
+        self.assertIn("WantedBy=pipewire.service", self.unit("speakerguardd-graph.service"))
+        self.assertNotIn("RequiredBy=pipewire.service", self.unit("speakerguardd-graph.service"))
         # No unit or drop-in of this tree starts, enables or gates an older
         # speaker daemon: there is no fallback to speakersafetyd or 0.1.
         units = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "systemd")
