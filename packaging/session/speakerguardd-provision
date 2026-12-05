@@ -824,10 +824,13 @@ def find_mic_pcm(desc, wait, proc):
 
 
 def mic_files(p, key):
+    """The microphone graph's PipeWire and WirePlumber files, which a
+    session links, and the chain file the PipeWire file's watcher runs."""
     import gen
 
     return (os.path.join(p.mic_graph, "pipewire", gen.MIC_PIPEWIRE.format(key)),
-            os.path.join(p.mic_graph, "wireplumber", gen.MIC_WIREPLUMBER.format(key)))
+            os.path.join(p.mic_graph, "wireplumber", gen.MIC_WIREPLUMBER.format(key)),
+            os.path.join(p.mic_graph, "chain", gen.MIC_CHAIN.format(key)))
 
 
 def mic_clear(p):
@@ -860,6 +863,12 @@ def mic_ready(p, uid):
         if not name or os.path.basename(name) != name or not os.path.isfile(path):
             return {}
         want[(kind, name)] = path
+    # The chain the PipeWire file's watcher runs (not linked; a state from
+    # before the chain was its own file names none).
+    chain = st.get("chain")
+    if chain is not None and (not chain or os.path.basename(chain) != chain
+                              or not os.path.isfile(os.path.join(p.mic_graph, "chain", chain))):
+        return {}
     try:
         if sha256_file(p.mic_published) != st.get("sha256"):
             return {}
@@ -881,7 +890,8 @@ def mic_step(args, p):
     4. the packaged plugin runs it (speakerguardd-selfcheck mic: health 0);
     5. publish the blob for the plugin (/run/speakerguardd/mic.bin) and
        write the microphone graph's two files and their state for the seat
-       user's session (graph-user links them).
+       user's session (graph-user links them), and the chain file the
+       PipeWire file's watcher runs while the lid is open (gen.mic_chain_conf).
 
     Anything else removes the blob and the files, so the session keeps the
     distribution's microphone graph, and says why. Nothing here touches the
@@ -950,21 +960,26 @@ def mic_step(args, p):
             raise Failed("the microphone blob changed while it was checked")
         ensure_dir(p.run_dir, 0o755, live)
         source = f"the device tree of {rec['board']}"
-        pw_file, wp_file = mic_files(p, desc["key"])
-        for d in (p.graph, p.mic_graph, os.path.dirname(pw_file), os.path.dirname(wp_file)):
+        pw_file, wp_file, chain_file = mic_files(p, desc["key"])
+        for d in (p.graph, p.mic_graph, os.path.dirname(pw_file), os.path.dirname(wp_file), os.path.dirname(chain_file)):
             os.makedirs(d, mode=0o755, exist_ok=True)
             os.chmod(d, 0o755)  # the seat user's session reads it, whatever the caller's umask
         # The state last: a session links the files only once all of them
         # and the published blob are whole (mic_ready).
         unlink(p.mic_state)
         for f in glob.glob(os.path.join(p.mic_graph, "*", "*.conf")):
-            if f not in (pw_file, wp_file):
+            if f not in (pw_file, wp_file, chain_file):
                 unlink(f)
         write_atomic(p.mic_published, data)
-        write_atomic(pw_file, gen.mic_pipewire_conf(desc, source))
+        write_atomic(chain_file, gen.mic_chain_conf(desc, source))
+        # Its watcher is this package's session helper, wherever the
+        # distribution installed it.
+        write_atomic(pw_file, gen.mic_pipewire_conf(desc, source, helper=os.path.join(HERE, "speakerguardd-session"),
+                                                    chain=chain_file))
         write_atomic(wp_file, gen.mic_wireplumber_conf(desc, source))
         state = (f"result=pass\nuser={user}\nuid={pw.pw_uid}\nsha256={rec['mic_sha256']}\n"
-                 f"pipewire={os.path.basename(pw_file)}\nwireplumber={os.path.basename(wp_file)}\n")
+                 f"pipewire={os.path.basename(pw_file)}\nwireplumber={os.path.basename(wp_file)}\n"
+                 f"chain={os.path.basename(chain_file)}\n")
         write_atomic(p.mic_state, state)
         rec["result"] = "pass"
     except Absent as e:

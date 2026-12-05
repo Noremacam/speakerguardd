@@ -1527,7 +1527,10 @@ class Microphones(unittest.TestCase):
 
     def test_shipped_files_are_the_fixtures_with_an_array(self):
         pkg = os.path.dirname(os.path.dirname(os.path.abspath(gen.__file__)))
-        have = sorted(f[len("sgv2-mic-"):-len(".conf")] for f in os.listdir(os.path.join(pkg, "pipewire")) if f.startswith("sgv2-mic-"))
+        files = os.listdir(os.path.join(pkg, "pipewire"))
+        have = sorted(f[len("sgv2-mic-"):-len(".conf")] for f in files if f.startswith("sgv2-mic-") and not f.endswith(".chain.conf"))
+        chains = sorted(f[len("sgv2-mic-"):-len(".chain.conf")] for f in files if f.startswith("sgv2-mic-") and f.endswith(".chain.conf"))
+        self.assertEqual(chains, self.with_mic())
         rules = sorted(f[len("61-sgv2-mic-"):-len(".conf")] for f in os.listdir(os.path.join(pkg, "wireplumber")) if f.startswith("61-sgv2-mic-"))
         self.assertEqual(have, self.with_mic())
         self.assertEqual(rules, self.with_mic())
@@ -1575,10 +1578,11 @@ class Microphones(unittest.TestCase):
 
     def test_static_mic_confs_hide_raw_nodes(self):
         mic_dir = os.path.join(gen.PKG, "pipewire")
-        files = sorted(f for f in os.listdir(mic_dir) if f.startswith("sgv2-mic-") and f.endswith(".conf"))
+        files = sorted(f for f in os.listdir(mic_dir) if f.startswith("sgv2-mic-") and f.endswith(".conf") and not f.endswith(".chain.conf"))
         self.assertTrue(files)
         for name in files:
-            text = open(os.path.join(mic_dir, name)).read()
+            # the raw array's file and its chain's, one graph
+            text = open(os.path.join(mic_dir, name)).read() + open(os.path.join(mic_dir, name[:-len(".conf")] + ".chain.conf")).read()
             self.assertEqual(text.count('media.class            = "Audio/Source/Internal"'), 1, name)
             self.assertEqual(text.count('media.class        = "Audio/Source"'), 1, name)
             self.assertNotIn("raw channels", text, name)
@@ -1592,10 +1596,24 @@ class Microphones(unittest.TestCase):
             t = wiring.mic_transport(fx)
             self.assertIn(t["dma"], fx["dma_names"])
             self.assertEqual((d["key"], d["card"], d["dev"]), (m, f"Apple{fx['chassis']}{t['card']}", t["dev"]))
-            pw, wp = gen.mic_pipewire_conf(d), gen.mic_wireplumber_conf(d)
-            for text in (pw, wp):
+            raw, chain, wp = gen.mic_pipewire_conf(d), gen.mic_chain_conf(d), gen.mic_wireplumber_conf(d)
+            for text in (raw, chain, wp):
                 self.assertEqual(text.count("{"), text.count("}"))
                 self.assertEqual(text.count("["), text.count("]"))
+            # the daemon's file holds the raw array and the watcher, the
+            # chain is a client of its own that the watcher runs
+            self.assertNotIn("libpipewire-module-filter-chain", raw)
+            self.assertNotIn("context.objects", chain)
+            self.assertNotIn("context.exec", chain)
+            self.assertIn("libpipewire-module-protocol-native", chain)
+            self.assertIn("libpipewire-module-client-node", chain)
+            self.assertIn(f'path = "{gen.MIC_HELPER}"', raw)
+            chain_path = os.path.join(gen.MIC_CHAIN_DIR, gen.MIC_CHAIN.format(m))
+            self.assertIn(f'args = [ "mic" "--card" "{d["card"]}" "--chain" "{chain_path}" ]', raw)
+            own = gen.mic_pipewire_conf(d, helper="/opt/x/speakerguardd-session", chain="/r/c.conf")
+            self.assertIn('path = "/opt/x/speakerguardd-session"', own)
+            self.assertIn(f'args = [ "mic" "--card" "{d["card"]}" "--chain" "/r/c.conf" ]', own)
+            pw = raw + chain
             # sgv2's own node on the PCM, by the name no other rule matches
             self.assertIn(f'api.alsa.path          = "hw:CARD={d["card"]},DEV={d["dev"]}"', pw)
             self.assertNotIn(f'"hw:{d["card"]},{d["dev"]}"', pw)
@@ -2569,11 +2587,21 @@ class Capabilities(unittest.TestCase):
             if not path.endswith(".conf") or "/pipewire/" not in path.replace(os.sep, "/"):
                 continue
             adapters = re.findall(r"\{\s*factory\s*=\s*adapter\b(.*?)args\s*=", text, flags=re.S)
+            if path.endswith(".chain.conf"):
+                # The microphone's chain is a PipeWire client of its own
+                # (its watcher starts it again if it fails), not the
+                # daemon's configuration: no objects, and its module fails
+                # loudly.
+                self.assertFalse(adapters, path)
+                self.assertNotRegex(text, r"flags\s*=\s*\[\s*nofail\s*\]\s*\n\s*args", path)
+                continue
             self.assertTrue(adapters, f"expected adapter objects in {path}")
             for block in adapters:
                 self.assertRegex(block, r"flags\s*=\s*\[\s*nofail\s*\]", f"adapter missing nofail in {path}")
             modules = re.findall(r"\{\s*name\s*=\s*libpipewire-module-filter-chain\b(.*?)args\s*=", text, flags=re.S)
-            self.assertTrue(modules, f"expected filter-chain modules in {path}")
+            # the microphone's daemon file holds the raw array and its
+            # watcher only
+            self.assertTrue(modules or "context.exec" in text, f"expected filter-chain modules in {path}")
             for block in modules:
                 self.assertRegex(block, r"flags\s*=\s*\[\s*nofail\s*\]", f"module missing nofail in {path}")
 
