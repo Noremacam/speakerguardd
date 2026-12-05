@@ -160,6 +160,10 @@ class Paths:
         # The seat user's audio session units stopped for an interface switch
         # (session-stop), for session-start
         self.session_stopped = os.path.join(self.graph, "session.stopped")
+        # Runtime systemd --user drop-in so PipeWire fails closed when
+        # graph-user cannot verify raw-PCM protection without using Requires=.
+        self.pipewire_graph_dropin = r("/run/systemd/user/pipewire.service.d/10-speakerguardd-graph.conf")
+        self.pipewire_graph_reloaded = os.path.join(self.graph, "pipewire-dropin.reloaded")
         # The built-in microphone (mic_step): its blob, binding and record
         # beside the speakers', never in them
         self.mic = os.path.join(self.state, "mic.bin")
@@ -190,6 +194,92 @@ def sha256_file(path):
         for b in iter(lambda: f.read(1 << 16), b""):
             h.update(b)
     return h.hexdigest()
+
+
+USER_UNIT_DIRS = (
+    "/etc/systemd/user",
+    "/run/systemd/user",
+    "/usr/lib/systemd/user",
+    "/lib/systemd/user",
+)
+
+
+def resolve_installed_graph_unit(p, preferred=None):
+    """Return the installed graph unit name under `p.root` (preferring
+    `preferred`, then checking both packaged `speakerguardd-v2-graph.service`
+    and upstream `speakerguardd-graph.service`). Returns None if no graph
+    unit file is installed, so we never write a Requires= for a missing unit."""
+    candidates = []
+    for name in (preferred, "speakerguardd-v2-graph.service", "speakerguardd-graph.service"):
+        if name and name not in candidates:
+            candidates.append(name)
+    r = lambda path: os.path.join(p.root, path.lstrip("/")) if p.root else path  # noqa: E731
+    for name in candidates:
+        for udir in USER_UNIT_DIRS:
+            if os.path.exists(os.path.join(r(udir), name)):
+                return name
+    return None
+
+
+def ensure_pipewire_graph_requirement(p, preferred=None, user=None, reload_live=None, provision_bin=None):
+    """Install the runtime user drop-in that enforces fail-closed graph-user
+    gating before PipeWire starts even on upgraded systems holding only a
+    legacy .wants/ symlink. Uses After= plus a self-disarming ExecStartPre=
+    check on the installed speakerguardd-provision binary instead of Requires=
+    so erasing the package without an uninstall hook never breaks PipeWire
+    startup with a missing-unit error. Reloads an active user manager and
+    retries on future passes if reload fails."""
+    do_reload = (not p.root) if reload_live is None else bool(reload_live)
+    unit = resolve_installed_graph_unit(p, preferred)
+    if not unit:
+        had_dropin = os.path.exists(p.pipewire_graph_dropin)
+        unlink(p.pipewire_graph_dropin)
+        unlink(p.pipewire_graph_reloaded)
+        if had_dropin and user and do_reload:
+            user_systemctl(user, "daemon-reload", timeout=20)
+        return None
+    prov_bin = provision_bin or os.path.abspath(__file__)
+    content = (
+        "# Written by speakerguardd-provision so PipeWire fails closed if\n"
+        "# graph-user cannot verify raw-PCM protection (even with a legacy\n"
+        "# .wants/ symlink), while staying harmless if the package is removed.\n"
+        "# The ordered graph unit already waited for any pending switch test,\n"
+        "# so the pre-start check uses --switch-test-wait 0 to preserve the\n"
+        "# bounded fallback without hitting PipeWire's start timeout.\n"
+        "[Unit]\n"
+        f"After={unit}\n"
+        "[Service]\n"
+        f'''ExecStartPre=/bin/sh -c 'test ! -x "$1" || exec "$1" graph-user --switch-test-wait 0' _ {prov_bin}
+'''
+    )
+    prev = None
+    try:
+        with open(p.pipewire_graph_dropin) as f:
+            prev = f.read()
+    except OSError:
+        pass
+    if prev != content:
+        d = os.path.dirname(p.pipewire_graph_dropin)
+        os.makedirs(d, mode=0o755, exist_ok=True)
+        os.chmod(d, 0o755)
+        write_atomic(p.pipewire_graph_dropin, content, 0o644)
+        unlink(p.pipewire_graph_reloaded)
+    if user and do_reload:
+        want_marker = f"{user}:{unit}:{prov_bin}\n"
+        have_marker = None
+        try:
+            with open(p.pipewire_graph_reloaded) as f:
+                have_marker = f.read()
+        except OSError:
+            pass
+        if have_marker != want_marker:
+            r = user_systemctl(user, "daemon-reload", timeout=20)
+            if r.returncode == 0:
+                os.makedirs(os.path.dirname(p.pipewire_graph_reloaded), mode=0o755, exist_ok=True)
+                write_atomic(p.pipewire_graph_reloaded, want_marker, 0o644)
+            else:
+                log(f"{user}: systemctl --user daemon-reload failed (rc={r.returncode}); will retry")
+    return unit
 
 
 def write_atomic(path, text, mode=0o644):
@@ -573,6 +663,7 @@ def run_speakers(args, p):
            "speaker_id": speaker_id_raw(args.dt), "compiler": "-", "source": "-", "params_sha256": "-",
            "voicing_pre": "false", "protection_units": "-", "compile_refusals": -1, "provenance": "-", "compiled": False, "seat_user": "-", "seat_how": "-"}
     try:
+        ensure_pipewire_graph_requirement(p, getattr(args, "graph_unit", None), read_kv(p.conf).get("SGV2_USER"))
         ensure_dir(p.state, 0o755, live)
         ensure_dir(p.etc, 0o755, live)
         override = read_kv(p.override)
@@ -1253,13 +1344,15 @@ def session_start(p, graph_unit, wait=START_WAIT_S):
     user, units = read_session_record(p)
     if not user:
         return []
-    unlink(p.session_stopped)
     if not units:
+        unlink(p.session_stopped)
         return []
     r = user_systemctl(user, "start", graph_unit, timeout=200)
-    if r.returncode != 0:
-        log(f"{user}: systemctl --user start {graph_unit} failed: {(r.stderr or '').strip()[-200:]}")
     order = [u for u in SESSION_SOCKETS[::-1] + SESSION_SERVICES[::-1] if u in units]
+    if r.returncode != 0:
+        log(f"{user}: systemctl --user start {graph_unit} failed; refusing to start audio session: {(r.stderr or '').strip()[-200:]}")
+        return [graph_unit] + order
+    unlink(p.session_stopped)
     r = user_systemctl(user, "start", "--no-block", *order, timeout=20)
     if r.returncode != 0:
         log(f"{user}: systemctl --user start failed: {(r.stderr or '').strip()[-200:]}")
@@ -1328,6 +1421,7 @@ def cmd_activate(args, p):
     """The self-check passed: generate the graph from its record, then
     bring the seat user's session onto it."""
     conf = read_kv(p.conf)
+    ensure_pipewire_graph_requirement(p, getattr(args, "graph_unit", None), conf.get("SGV2_USER"))
     if not conf.get("SGV2_USER"):
         log(f"{p.conf} names no seat user: provisioning has not passed")
         return 1
@@ -1383,6 +1477,7 @@ def cmd_deactivate(args, p):
     import gen
 
     conf = read_kv(p.conf)
+    ensure_pipewire_graph_requirement(p, getattr(args, "graph_unit", None), conf.get("SGV2_USER"))
     clear_graph(p, result="off")
     # The raw-PCM rules and the UCM marker hide the distribution's own
     # speaker device; they go too (provisioning writes them again).
@@ -1432,6 +1527,9 @@ def wait_switch_test(p, limit):
     TDM clock fault on an amp, and it would take the PCMs the test needs."""
     if not os.path.exists(p.deferred):
         return
+    if limit <= 0:
+        log("the switch test is still pending: starting without the speaker graph")
+        return
     log("the speaker self-check's switch test is running: PipeWire and WirePlumber start when it is done")
     t0 = time.monotonic()
     while os.path.exists(p.deferred):
@@ -1444,8 +1542,12 @@ def wait_switch_test(p, limit):
 
 def cmd_graph_user(args, p):
     """In the user's session, before PipeWire: link the graph for the seat
-    user, and remove the links for every other user. Never fails: a missing
-    graph only means no speakers for this session."""
+    user, and remove the links for every other user. Exits zero when the
+    session is left in a safe state (including when no speaker graph is
+    linked), and non-zero if a managed speaker-graph link could not be removed
+    while raw-PCM protection is unavailable."""
+    import gen
+
     wait_switch_test(p, args.switch_test_wait)
     conf = read_kv(p.conf)
     st = read_kv(p.graph_state)
@@ -1454,14 +1556,18 @@ def cmd_graph_user(args, p):
     # Every user, the seat user before the self-check passes included: no
     # WirePlumber node on the raw speaker or sense PCMs this boot
     for f in sorted(glob.glob(os.path.join(p.raw, "*.conf"))):
-        raw[("wireplumber", os.path.basename(f))] = f
+        if os.path.isfile(f) and os.access(f, os.R_OK):
+            raw[("wireplumber", os.path.basename(f))] = f
     prefixes = tuple({os.path.join(p.graph, ""), os.path.join(os.path.realpath(p.graph), "")})
+    raw_prefixes = tuple({os.path.join(p.raw, ""), os.path.join(os.path.realpath(p.raw), "")})
+    mic_prefixes = tuple({os.path.join(p.mic, ""), os.path.join(os.path.realpath(p.mic), "")})
     dirs = user_conf_dirs()
     # Link the WirePlumber raw-PCM rules before the speaker graph so a seat
-    # user with an unwritable wireplumber.conf.d (or a conflicting file at the
-    # raw rule's name) is left with no speakers rather than a PipeWire graph
-    # without the raw-PCM hide rule.
-    raw_ok = True
+    # user with an unwritable wireplumber.conf.d, a conflicting file at the
+    # raw rule's name, or a missing raw rule source is left with no speakers
+    # rather than a PipeWire graph without the raw-PCM hide rule.
+    raw_src_ok = ("wireplumber", gen.RAW_RULES) in raw
+    raw_ok = raw_src_ok
     wp_dir = dirs["wireplumber"]
     for (_, n), target in raw.items():
         path = os.path.join(wp_dir, n)
@@ -1496,12 +1602,15 @@ def cmd_graph_user(args, p):
                 for f in sorted(glob.glob(os.path.join(p.graph, d, "*.conf"))):
                     want[(d, os.path.basename(f))] = f
             want.update(spatial_ready(p, os.getuid()))
+        elif not raw_src_ok:
+            log("raw-PCM WirePlumber rule source is unavailable: skipping speaker graph for this session")
         else:
             log("raw-PCM WirePlumber rule could not be linked: skipping speaker graph for this session")
     # The built-in microphone's graph, whatever the speakers' state: both of
     # its files for the user it is provisioned for, or neither
     mic = mic_ready(p, os.getuid())
     keep = {**want, **mic}
+    speaker_link_left = False
     for d in ("wireplumber", "pipewire"):
         cdir = dirs[d]
         try:
@@ -1518,6 +1627,8 @@ def cmd_graph_user(args, p):
                     unlink(path)
                 except OSError as e:
                     log(f"cannot remove {path} ({e}): leaving it")
+                    if not target.startswith(raw_prefixes) and not target.startswith(mic_prefixes):
+                        speaker_link_left = True
                 else:
                     log(f"removed {path}")
         for (dd, n), target in want.items():
@@ -1542,6 +1653,9 @@ def cmd_graph_user(args, p):
         log(f"{not_seat_reason(conf, st)}: no speaker graph here")
     if not mic and os.path.exists(p.mic_state):
         log("no speakerguardd microphone graph for this session: the distribution's microphone graph is in use")
+    if not raw_ok and speaker_link_left:
+        log("managed speaker-graph link could not be removed while raw-PCM protection is unavailable")
+        return 1
     return 0
 
 
@@ -1800,8 +1914,8 @@ def cmd_session_stop(args, p):
 
 def cmd_session_start(args, p):
     """After the switch: the session session-stop stopped starts again."""
-    session_start(p, args.graph_unit, args.start_wait)
-    return 0
+    down = session_start(p, args.graph_unit, args.start_wait)
+    return 1 if down else 0
 
 
 def cmd_status(args, p):
