@@ -322,6 +322,12 @@ def voicing_conf(m, c, w):
                node.name = "sgv2.voicing.{m}"
                node.description = "{speakers_name(c)}"
                media.class = "Audio/Sink"
+               # The sink the user sees. A filter-chain sink defaults to
+               # node.virtual, and pipewire-pulse then reports it without
+               # PA_SINK_HARDWARE, which desktop volume panels drop as a
+               # virtual device. The microphone source below opts out the
+               # same way.
+               node.virtual = false
                device.icon-name = "audio-speakers"
                audio.rate = {c['rate']}
                # Held at the PCM rate like the amps' sink: while the amps
@@ -818,6 +824,8 @@ context.modules = [
                 node.name          = "sgv2.spatial.{m}"
                 node.description   = "{desc}"
                 media.class        = "Audio/Sink"
+                # The sink the user sees; see the voicing sink above.
+                node.virtual       = false
                 device.icon-name   = "audio-speakers"
                 audio.rate         = {rate}
                 node.force-rate    = {rate}
