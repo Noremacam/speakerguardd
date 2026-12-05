@@ -480,6 +480,63 @@ class RemoteZipRangeProbe(unittest.TestCase):
                     if isinstance(exc, urllib.error.HTTPError):
                         exc.close()
 
+    def test_content_range_leading_zeros_accepted_over_loopback_and_bounds_enforced(self):
+        payload = b"ABCD"
+        for send_accept_ranges in (False, True):
+            with self.subTest(send_accept_ranges=send_accept_ranges):
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    protocol_version = "HTTP/1.1"
+
+                    def log_message(self, fmt, *args):
+                        pass
+
+                    def do_HEAD(self):
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0004")
+                        if send_accept_ranges:
+                            self.send_header("Accept-Ranges", "bytes")
+                        self.end_headers()
+
+                    def do_GET(self):
+                        rng = self.headers.get("Range")
+                        lo, hi = (int(x) for x in rng.removeprefix("bytes=").split("-"))
+                        chunk = payload[lo:hi + 1]
+                        self.send_response(206)
+                        self.send_header("Content-Range", f"bytes {lo:04d}-{hi:04d}/{len(payload):04d}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+
+                server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    url = f"http://127.0.0.1:{server.server_address[1]}/four.bin"
+                    rf = ipsw.remotezip.RemoteFile(url)
+                    self.assertEqual(rf.size, 4)
+                    self.assertEqual(rf.pread(4, 0), payload)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=5)
+
+        for label, probe_resp in (
+            ("leading_zero_wrong_span", _MockResponse(206, {"Content-Range": "bytes 0000-0001/0016"}, b"a")),
+            ("leading_zero_end_ge_total", _MockResponse(206, {"Content-Range": "bytes 0000-0016/0016"}, b"a")),
+            ("non_digit", _MockResponse(206, {"Content-Range": "bytes a-0/0016"}, b"a")),
+            ("leading_zero_oversized_body", _MockResponse(206, {"Content-Range": "bytes 0000-0000/0016"}, b"ab")),
+        ):
+            with self.subTest(label=label):
+                def open_url(request, **kwargs):
+                    if request.get_method() == "HEAD":
+                        return _MockResponse(200, {"Content-Length": "16"})
+                    return probe_resp
+
+                with mock.patch.object(ipsw.remotezip.urllib.request, "urlopen", side_effect=open_url):
+                    with self.assertRaisesRegex(ipsw.remotezip.RemoteZipError, "does not serve byte ranges"):
+                        ipsw.remotezip.RemoteFile(self.URL)
+                self.assertTrue(probe_resp.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

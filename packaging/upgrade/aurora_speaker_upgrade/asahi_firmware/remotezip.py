@@ -8,6 +8,7 @@ megabytes out of a 19 GB IPSW without downloading it.
     remotezip.py URL list
 """
 import http.client
+import re
 import struct
 import sys
 import urllib.error
@@ -49,6 +50,24 @@ def _accepts_bytes(header):
     return "none" not in units and "bytes" in units
 
 
+_CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)\Z", re.ASCII | re.IGNORECASE)
+
+
+def _content_range_matches(header, lo, hi, total):
+    """Return True if Content-Range (RFC 9110 §14.4) numerically matches
+    bytes lo-hi/total with valid non-negative ASCII decimal fields."""
+    if not isinstance(header, str):
+        return False
+    m = _CONTENT_RANGE_RE.match(header.strip(" \t"))
+    if m is None:
+        return False
+    try:
+        start, end, length = (int(g) for g in m.groups())
+    except ValueError:
+        return False
+    return 0 <= start <= end < length and (start, end, length) == (lo, hi, total)
+
+
 class RemoteFile:
     """A read-only, range-fetched file with a small block cache."""
 
@@ -86,9 +105,9 @@ class RemoteFile:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 status = getattr(r, "status", None)
                 headers = getattr(r, "headers", None)
-                cr = (_header(headers, "Content-Range") or "").strip().lower()
+                cr = _header(headers, "Content-Range")
                 ce = (_header(headers, "Content-Encoding") or "identity").strip().lower()
-                if status != 206 or cr != f"bytes 0-0/{self.size}" or ce != "identity":
+                if status != 206 or not _content_range_matches(cr, 0, 0, self.size) or ce != "identity":
                     raise RemoteZipError("the server does not serve byte ranges")
                 data = r.read(2)
         except urllib.error.HTTPError as e:
@@ -119,9 +138,9 @@ class RemoteFile:
                         status = getattr(r, "status", None)
                         if status is not None:
                             headers = getattr(r, "headers", None)
-                            cr = (_header(headers, "Content-Range") or "").strip().lower()
+                            cr = _header(headers, "Content-Range")
                             ce = (_header(headers, "Content-Encoding") or "identity").strip().lower()
-                            if status != 206 or cr != f"bytes {lo}-{hi}/{self.size}" or ce != "identity":
+                            if status != 206 or not _content_range_matches(cr, lo, hi, self.size) or ce != "identity":
                                 raise RemoteZipError("the server does not serve byte ranges")
                         data = r.read(want + 1)
                     if len(data) < want:
