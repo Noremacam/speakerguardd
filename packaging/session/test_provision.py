@@ -1466,7 +1466,7 @@ class Gate(Base):
         self.board("j999")
         # Simulate an unswitched dual-kernel Mac whose IPSW bundle is not yet
         # wired into provision.conf (back_to_floor restored provision.conf).
-        self.ctl({"fail": "no usable speaker tuning bundle"})
+        self.ctl({"dump_rc": 1})
         marker = os.path.join(self.t, "seat-pending")
         self.assertFalse(self.decide(iface="dual", cmd="prepare", seat_pending=marker))
         self.assertFalse(self.decide(iface="dual", cmd="v2", seat_pending=marker))
@@ -1492,6 +1492,21 @@ class Gate(Base):
         self.ctl({"board": "j998", "unit": "spp3"})
         denied = dict(GATE, denied_boards=["j998"])
         self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="prepare", seat_pending=marker))
+        # Explicit board deny and malformed board policy stay closed on prepare
+        # even when tuning lookup also fails with seat-pending present.
+        self.ctl({"dump_rc": 1})
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="v2", gate_data=denied, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", gate_data=denied, cmd="v2", seat_pending=marker))
+        override_deny = dict(GATE, board_overrides={"j998": "deny"})
+        self.assertFalse(self.decide(iface="dual", gate_data=override_deny, cmd="prepare", seat_pending=marker))
+        bad_override = dict(GATE, board_overrides={"j998": "bogus"})
+        self.assertFalse(self.decide(iface="dual", gate_data=bad_override, cmd="prepare", seat_pending=marker))
+        bad_denied = dict(GATE, denied_boards="j998")
+        self.assertFalse(self.decide(iface="dual", gate_data=bad_denied, cmd="prepare", seat_pending=marker))
+        override_allow = dict(GATE, board_overrides={"j998": "allow"})
+        self.assertTrue(self.decide(iface="dual", gate_data=override_allow, cmd="prepare", seat_pending=marker))
+        self.assertFalse(self.decide(iface="dual", gate_data=override_allow, cmd="v2", seat_pending=marker))
 
     def checked(self, result="pass", **kw):
         sc = load("sc", "speakerguardd-selfcheck")

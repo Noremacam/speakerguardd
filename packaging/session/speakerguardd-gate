@@ -323,6 +323,7 @@ def _decide(args):
     why_not = None
     missing_tuning = False
     try:
+        gen.board_policy(board, gate)
         try:
             units = tuning_units(args.tuning_cli)
         except (wiring.Refused, OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
