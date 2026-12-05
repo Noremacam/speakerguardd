@@ -68,8 +68,8 @@ def load_gate():
     raise FileNotFoundError("gate.json: none of " + ", ".join(((env,) if env else ()) + GATE_PATHS))
 
 
-def qualification_policy(board, units, gate=None):
-    """Build-wide parity plus board policy. An allow never replaces proofs."""
+def board_policy(board, gate=None):
+    """Board-level policy from gate.json (deny / malformed policy checks)."""
     gate = load_gate() if gate is None else gate
     overrides = gate.get("board_overrides", {})
     denied = gate.get("denied_boards", [])
@@ -80,6 +80,12 @@ def qualification_policy(board, units, gate=None):
         raise wiring.Refused(f"{board} is denied by board policy")
     if override not in (None, "allow"):
         raise wiring.Refused(f"invalid board override for {board}")
+
+
+def qualification_policy(board, units, gate=None):
+    """Build-wide parity plus board policy. An allow never replaces proofs."""
+    gate = load_gate() if gate is None else gate
+    board_policy(board, gate)
     parity = gate.get("units_at_parity", [])
     if not isinstance(parity, list) or any(u not in wiring.PROTECTION_UNITS for u in parity):
         raise wiring.Refused("malformed build parity policy")
