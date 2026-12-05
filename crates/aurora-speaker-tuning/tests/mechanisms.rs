@@ -215,4 +215,71 @@ fn cli_lsm2_mitigation_disabled_reports_mechanism_and_refuses_compile() {
         "m-lsm2-no-thermal",
     );
     assert_eq!(mechanisms::unsupported(&no_thermal).unwrap(), vec!["no thermal axis enabled"]);
+
+    // Report a channel's selected thermal type being disabled (matching compile_lsm2).
+    let disabled_thermal = load(
+        &lsm2_files(|m| {
+            m.insert(id::thermal(0, id::T_ENABLE), 0.0);
+        }),
+        "m-lsm2-thermal-type-off",
+    );
+    assert_eq!(mechanisms::unsupported(&disabled_thermal).unwrap(), vec!["thermal type 0 disabled"]);
+}
+
+#[test]
+fn lsm2_guarded_reports_non_passive_admittance_lr2() {
+    let companion = aurora_speaker_tuning::lsid::Companion {
+        box_name: "lsid".to_owned(),
+        state: ParamState { sections: vec![ParamSection { scope: 0, element: 0, params: Vec::new() }] },
+        preset: None,
+        topology: None,
+        source_port: "in".to_owned(),
+        source_lanes: vec![0, 1, 2, 3],
+        delay_frames: vec![0, 0, 0, 0],
+        adaptation_enabled: false,
+    };
+    let make = |r2: f32, name: &str| {
+        let files = lsm2_files(|m| {
+            for base_id in sgv2_core::lsm2::companion::base_ids() {
+                m.entry(base_id).or_insert(0.0);
+            }
+            m.insert(id::model(id::MANAGER_ADMITTANCE, 0, id::M_ENABLE_LR2), 1.0);
+            m.insert(id::model(id::MANAGER_ADMITTANCE, 0, id::M_USE_GENERIC_LR2), 0.0);
+            m.insert(id::model(id::MANAGER_ADMITTANCE, 0, id::M_LR2_R2), r2);
+            m.insert(id::model(id::MANAGER_ADMITTANCE, 0, id::M_LR2_LE), 1e-4);
+            m.insert(id::model(id::MANAGER_ADMITTANCE, 0, id::M_LR2_L2), 1e-4);
+        });
+        let mut t = load(&files, name);
+        t.lsid = Some(companion.clone());
+        t
+    };
+
+    let neg = make(-1.0, "m-lsm2-lr2-neg");
+    assert_eq!(mechanisms::unsupported(&neg).unwrap(), vec!["type 0 non-passive admittance LR2 inductance"]);
+
+    // Negative control: passive non-negative LR2 under guarded static release is bounded, not refused.
+    let passive = make(1.0, "m-lsm2-lr2-passive");
+    assert!(mechanisms::unsupported(&passive).unwrap().is_empty());
+}
+
+#[test]
+fn atsp_reports_unsupported_sample_rate() {
+    let mut params: Vec<(u32, f32)> = vec![(0, 0.0), (40, 1.0)];
+    for s in 0..3u32 {
+        let b = 1 + 13 * s;
+        let mask = if s == 0 { 15.0 } else { 0.0 };
+        let vals = [11.89, 8.5, 35.0, 2.0, 45.0, 70.0, 40.0, 125.0, 700.0, 18000.0, 9.0, 1.0, mask];
+        for (k, v) in vals.iter().enumerate() {
+            params.push((b + k as u32, *v));
+        }
+    }
+    let mut f = spp3_files(4);
+    f.insert(format!("{AID}/DSP/Graphs/builtin_speaker_out.dspg"), graph_text("atsp").into_bytes());
+    let st = ParamState { sections: vec![ParamSection { scope: 0, element: 0, params }] };
+    f.insert(format!("{AID}/DSP/Strips/builtin_speaker_out_general.austrip"), strip_with_state("atsp", &st));
+    let mut t = load(&f, "m-atsp-rate");
+    t.selection.sample_rate = Some(768_000);
+    assert_eq!(mechanisms::unsupported(&t).unwrap(), vec!["atsp sample rate 768000 Hz exceeds 384000 Hz"]);
+    t.selection.sample_rate = Some(384_000);
+    assert!(mechanisms::unsupported(&t).unwrap().is_empty());
 }

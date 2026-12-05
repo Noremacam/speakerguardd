@@ -15,7 +15,7 @@ use crate::error::{Diagnostics, Error, Result};
 use crate::names::{SCOPE_GLOBAL, SCOPE_PART};
 use crate::tuning::{Tuning, UnitKind};
 use serde::Serialize;
-use sgv2_core::{lsm2, MAX_CHANNELS};
+use sgv2_core::{atsp, lsm2, MAX_CHANNELS};
 
 /// Full unsupported-mechanism report for a loaded [`Tuning`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -183,6 +183,9 @@ fn collect_lsm2_base(
         if ty > 2 {
             return Err(bad(format!("Ch{c}SpeakerType {ty} is not a type A/B/C")));
         }
+        if get(id::thermal(ty, id::T_ENABLE))? == 0.0 {
+            push_unique(out, format!("thermal type {ty} disabled"));
+        }
         let model_key = id::channel(c, id::CH_POWER_AMP_MODEL);
         if g.get(model_key).is_none() {
             push_unique(out, format!("channel {c} lacks saved PowerAmpModel"));
@@ -218,8 +221,12 @@ fn collect_lsm2_base(
                 (id::M_PASSIVE_RADIATOR, "passive radiator"),
             ] {
                 let bounded = static_release && m == id::MANAGER_ADMITTANCE && k == id::M_ENABLE_LR2;
-                if !bounded && get(id::model(m, ty, k))? != 0.0 {
-                    push_unique(out, format!("type {ty} {manager} {name}"));
+                if get(id::model(m, ty, k))? != 0.0 {
+                    if !bounded {
+                        push_unique(out, format!("type {ty} {manager} {name}"));
+                    } else if !admittance_lr2_passive(g, ty)? {
+                        push_unique(out, format!("type {ty} non-passive admittance LR2 inductance"));
+                    }
                 }
             }
         }
@@ -245,12 +252,36 @@ fn collect_lsm2_base(
     Ok(())
 }
 
+fn admittance_lr2_passive(g: &ParamSection, ty: u32) -> Result<bool> {
+    use lsm2_ids as id;
+    let get = |i: u32| -> Result<f32> { g.get(i).ok_or_else(|| bad(format!("lsm2 saved ID {i} is missing"))) };
+    let generic = get(id::model(id::MANAGER_ADMITTANCE, ty, id::M_USE_GENERIC_LR2))? != 0.0;
+    let blocks: &[u32] =
+        if generic { &[id::MANAGER_ADMITTANCE, id::MANAGER_IMPEDANCE] } else { &[id::MANAGER_ADMITTANCE] };
+    for &src in blocks {
+        for field in [id::M_LR2_R2, id::M_LR2_LE, id::M_LR2_L2] {
+            let v = get(id::model(src, ty, field))?;
+            if !v.is_finite() || v < 0.0 {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn atsp_unsupported(t: &Tuning) -> Result<Vec<String>> {
     let g = t.protection.state.section(SCOPE_GLOBAL, 0).ok_or_else(|| bad("atsp saved state has no global section"))?;
     let bypass = g.get(0).ok_or_else(|| bad("atsp saved ID 0 is missing"))?;
+    let mut out = Vec::new();
     if bypass != 0.0 {
-        Ok(vec!["atsp bypass (parameter 0)".to_owned()])
-    } else {
-        Ok(Vec::new())
+        push_unique(&mut out, "atsp bypass (parameter 0)".to_owned());
     }
+    let from_db = t.selection.sample_rate.and_then(|r| u32::try_from(r).ok());
+    let from_fs = t.selection.substitutions.get("fs").and_then(|v| v.parse::<u32>().ok());
+    if let Some(rate) = from_db.or(from_fs) {
+        if rate > atsp::MAX_RATE {
+            push_unique(&mut out, format!("atsp sample rate {rate} Hz exceeds {} Hz", atsp::MAX_RATE));
+        }
+    }
+    Ok(out)
 }
