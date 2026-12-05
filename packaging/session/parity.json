@@ -1,6 +1,6 @@
 {
  "format": 2,
- "law": "9e42de7844537869eefed12796d3fcb627dbcc0d3c524c6a085998aee2731966",
+ "law": "c74c0bf14d5782a8c41bedeabeb4a8007dfd64f6ca4c19e27255c0936c0d8232",
  "tolerance": {
   "louder_db": 0.25,
   "quieter_db": 1.0,
@@ -10,7 +10,7 @@
   {
    "build": "25C56",
    "reference": "macOS 26.2 25C56 Audio Units (its AudioDSP.component, read from the 25C56 restore image, rendered on a 25G83 host)",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": {
     "sha256": "d3a03e7913ea3ebee9dc0ba386586e6ecbc995d43d5710ac269166dcc0d76e80",
     "chaotic_max_dbfs": -60.0,
@@ -1998,7 +1998,7 @@
   {
    "build": "25G72",
    "reference": "macOS 25G72 Audio Units (its AudioDSP.component, read from the 25G72 restore image, rendered on a 25G83 host)",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": null,
    "sliders": [
     0.7,
@@ -4308,7 +4308,7 @@
   {
    "build": "25G83",
    "reference": "macOS 26.6.2 25G83 Audio Units",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": {
     "sha256": "2706dbe150842b24d175e20acbac8cd837bc698d02a49537ba05b61d0bcb6db6",
     "chaotic_max_dbfs": -60.0,
@@ -6920,7 +6920,7 @@
   {
    "build": "26A428",
    "reference": "macOS 27.0 26A428 Audio Units",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": null,
    "sliders": [],
    "slider_spread": {},
@@ -7613,7 +7613,7 @@
   {
    "build": "26B123",
    "reference": "macOS 27.2 26B123 Audio Units (its AudioDSP.component, read from the 26B123 restore image; identical AudioDSP sha256 and Tunings keys to 26B131; rendered on a 26B8132 host)",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": null,
    "sliders": [
     0.7,
@@ -9963,7 +9963,7 @@
   {
    "build": "26B131",
    "reference": "macOS 27.2.1 26B131 Audio Units (AudioDSP.component byte-identical to 26B123's and the same Tunings keys; rendered with 26B123's copy on a 26B8132 host)",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": null,
    "sliders": [
     0.7,
@@ -12313,7 +12313,7 @@
   {
    "build": "26B8125",
    "reference": "macOS 27.2 26B8125 Audio Units (its AudioDSP.component, read from the 26B8125 restore image; byte-identical to the 26B8132 host's own, rendered on a 26B8132 host)",
-   "rev": "96c030b32843d806fa758ec0ad4cfcafedee59f0",
+   "rev": "d9e50695fe94be899708da5d81032932e5a307fd",
    "spread": {
     "sha256": "a6197b4034a95e43d318d90dcbce550c98eecb7f0bf8dcc069a81eb010958d0c",
     "chaotic_max_dbfs": -60.0,
