@@ -1314,10 +1314,14 @@ class MicJack:
         self.close()
 
     def close(self):
-        if self.fd is not None:
-            os.close(self.fd)
-        self.fd = None
-        self.events = False
+        # the state goes first: a descriptor that is already invalid (EBADF)
+        # must still leave the watcher on its bounded timer
+        fd, self.fd, self.events = self.fd, None, False
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _die_with_parent():

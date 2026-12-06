@@ -1544,6 +1544,19 @@ class MicJackFollow(unittest.TestCase):
         self.assertIsNone(jack.fd)
         self.assertFalse(jack.events)
 
+    def test_an_invalid_descriptor_still_leaves_the_watcher_on_its_timer(self):
+        # a descriptor the OS already invalidated: reads, ioctls and close all report EBADF
+        for method in ("connected", "drain"):
+            r, w = os.pipe()
+            os.close(w)
+            os.close(r)
+            jack = sgs.MicJack.__new__(sgs.MicJack)
+            jack.fd, jack.events, jack.id = r, True, ctl_id("Internal Mic Jack", numid=11)
+            getattr(jack, method)()
+            self.assertIsNone(jack.fd, method)
+            self.assertFalse(jack.events, method)
+            self.assertIsNone(jack.connected())
+
     def test_the_ioctl_sizes_are_the_kernels(self):
         # include/uapi/sound/asound.h on a 64-bit kernel
         self.assertEqual(sgs._ELEM_LIST, 0xC0505510)
