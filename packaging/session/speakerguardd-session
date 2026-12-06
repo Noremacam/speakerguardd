@@ -2,6 +2,7 @@
 """speakerguardd-session: the per-user half of speakerguardd v2.
 
     speakerguardd-session --machine j316 [--selfcheck /var/lib/speakerguardd/selfcheck.json]
+    speakerguardd-session mic --card <card> --chain <file>   (the built-in microphone's watcher; see "microphone" below)
 
 It runs in the user's session, beside PipeWire, and does three things:
 
@@ -86,6 +87,7 @@ It reads the graph from `pw-dump --monitor` and makes or removes links with
 """
 import argparse
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -1189,6 +1191,259 @@ def write_report(path, links, carrier, wiring=None, amps=None, play=None):
         return False
 
 
+# ---------------------------------------------------------------- microphone
+#
+# `speakerguardd-session mic --card <card> --chain <file>`: the built-in
+# microphone's watcher. PipeWire starts it with the microphone graph's
+# PipeWire file (context.exec, gen.mic_pipewire_conf), for whichever user
+# that file is linked for, whatever the speakers' state. It runs the
+# processed source's filter-chain (`pipewire -c <file>`, gen.mic_chain_conf)
+# while the card's "Internal Mic Jack" reads connected, and stops it while
+# not: with the lid closed the kernel disconnects the array (its capture is
+# silence), as macOS does, so "<Mac> Microphone" leaves the graph,
+# applications move to another input and desktops stop offering it. With
+# the lid open it is back under its name, and WirePlumber restores it as
+# the default input it was. On a card without that control (or one it
+# cannot read) the chain runs always, as before the control existed.
+
+# The jack: a card-interface control of this name (UCM's JackControl for the
+# built-in microphone, alsa-ucm-conf-asahi).
+MIC_JACK = "Internal Mic Jack"
+# A chain that exits on its own is started again after this, doubling up to
+# MIC_RESTART_MAX_S; one that ran MIC_RESTART_RESET_S starts at once again.
+MIC_RESTART_S = 1.0
+MIC_RESTART_MAX_S = 30.0
+MIC_RESTART_RESET_S = 10.0
+# How long a stopped chain is given before it is killed.
+MIC_STOP_S = 2.0
+# The jack is read again this often even without a control event.
+MIC_POLL_S = 5.0
+MIC_POLL_FALLBACK_S = 0.5
+
+# SNDRV_CTL_IOCTL_ELEM_LIST, struct snd_ctl_elem_list (64-bit: 80 bytes)
+_LIST_SIZE = 80
+_ELEM_LIST = (3 << 30) | (_LIST_SIZE << 16) | (0x55 << 8) | 0x10
+_ID_SIZE = 64
+_IFACE_CARD = 0
+_PR_SET_PDEATHSIG = 1
+
+
+def mic_jack_id(ids):
+    """The card-interface control id (the tuple _ID_FMT unpacks) of the
+    built-in microphone's jack among `ids`, or None: exactly one control
+    named MIC_JACK (any index) on the card interface."""
+    found = [i for i in ids if i[1] == _IFACE_CARD and i[4].split(b"\0", 1)[0].decode(errors="replace") == MIC_JACK]
+    return found[0] if len(found) == 1 else None
+
+
+class MicJack:
+    """Read-only access to the microphone card's "Internal Mic Jack",
+    found by listing the card's controls."""
+
+    def __init__(self, card_id):
+        self.fd = None
+        self.events = False
+        self.id = None
+        try:
+            index = int(os.readlink(f"/proc/asound/{card_id}").removeprefix("card"))
+            self.fd = os.open(f"/dev/snd/controlC{index}", os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+            self.id = mic_jack_id(self._ids())
+        except (OSError, ValueError) as e:
+            log(f"mic: card {card_id}: {e}")
+        if self.id is None:
+            self.close()
+            return
+        try:
+            fcntl.ioctl(self.fd, _SUBSCRIBE_EVENTS, struct.pack("i", 1))
+            self.events = True
+        except OSError:
+            self.events = False
+
+    def _ids(self):
+        head = bytearray(_LIST_SIZE)
+        fcntl.ioctl(self.fd, _ELEM_LIST, head)
+        count = struct.unpack_from("I", head, 12)[0]
+        if not count:
+            return []
+        buf = ctypes.create_string_buffer(count * _ID_SIZE)
+        lst = bytearray(_LIST_SIZE)
+        struct.pack_into("IIIIQ", lst, 0, 0, count, 0, 0, ctypes.addressof(buf))
+        fcntl.ioctl(self.fd, _ELEM_LIST, lst)
+        used = struct.unpack_from("I", lst, 8)[0]
+        return [struct.unpack_from(_ID_FMT, buf.raw, i * _ID_SIZE) for i in range(min(used, count))]
+
+    def connected(self):
+        """True or False as the jack reads, None when there is no jack or
+        it cannot be read (the chain then runs)."""
+        if self.fd is None:
+            return None
+        buf = bytearray(_VAL_SIZE)
+        numid, iface, device, subdevice, name, index = self.id
+        buf[0:64] = struct.pack(_ID_FMT, numid, iface, device, subdevice, name, index)
+        try:
+            fcntl.ioctl(self.fd, _ELEM_READ, buf)
+        except (BlockingIOError, InterruptedError):
+            return None
+        except OSError as e:
+            if e.errno in (errno.ENODEV, errno.EBADF, errno.ENXIO, errno.EIO):
+                self.lost(e)
+            return None
+        return struct.unpack_from("q", buf, 72)[0] != 0
+
+    def drain(self):
+        """Reads the queued control events. A card that went away (end of
+        file or a read error) keeps the descriptor readable for ever, so
+        the control is closed: the loop then polls on its bounded timer and
+        the microphone stays on, as for a card without the jack."""
+        while self.fd is not None:
+            try:
+                data = os.read(self.fd, _EVENT_SIZE * 16)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError as e:
+                self.lost(e)
+                return
+            if not data:
+                self.lost("end of file")
+                return
+
+    def lost(self, why):
+        """Closes a control that can no longer be read, logging it once."""
+        if self.fd is not None:
+            log(f"mic: the control of {MIC_JACK} went away ({why}): the microphone stays on")
+        self.close()
+
+    def close(self):
+        # the state goes first: a descriptor that is already invalid (EBADF)
+        # must still leave the watcher on its bounded timer
+        fd, self.fd, self.events = self.fd, None, False
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _die_with_parent():
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
+class MicChain:
+    """The processed microphone's filter-chain, a child process (`argv`)
+    run while it is wanted: started when wanted, stopped (SIGTERM, then
+    SIGKILL after MIC_STOP_S) when not, started again with a growing delay
+    when it exits on its own while wanted."""
+
+    def __init__(self, argv, popen=subprocess.Popen):
+        self.argv = list(argv)
+        self.popen = popen
+        self.proc = None
+        self.started = 0.0
+        self.delay = MIC_RESTART_S
+        self.next_start = 0.0
+
+    def step(self, want, now):
+        """Bring the child to `want` at time `now`; the seconds until a
+        pending restart is due (None when none is)."""
+        if self.proc is not None and self.proc.poll() is not None:
+            rc = self.proc.returncode
+            ran = now - self.started
+            self.proc = None
+            if ran >= MIC_RESTART_RESET_S:
+                self.delay = MIC_RESTART_S
+            self.next_start = now + self.delay
+            if want:
+                log(f"mic: the chain exited ({rc}) after {ran:.1f} s; starting it again in {self.delay:.0f} s")
+            self.delay = min(self.delay * 2, MIC_RESTART_MAX_S)
+        if not want:
+            if self.proc is not None:
+                self.stop()
+            # the next start, on the jack's connect, is at once
+            self.next_start = 0.0
+            return None
+        if self.proc is None:
+            if now < self.next_start:
+                return self.next_start - now
+            try:
+                self.proc = self.popen(self.argv, stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)
+                self.started = now
+            except OSError as e:
+                log(f"mic: cannot start {self.argv[0]}: {e}")
+                self.next_start = now + self.delay
+                self.delay = min(self.delay * 2, MIC_RESTART_MAX_S)
+                return self.next_start - now
+        return None
+
+    def stop(self):
+        p, self.proc = self.proc, None
+        if p is None:
+            return
+        try:
+            p.terminate()
+            p.wait(MIC_STOP_S)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        except OSError:
+            pass
+
+
+def mic_want(connected):
+    """Whether the chain runs for the jack's reading: not only when it
+    reads disconnected (no jack, or an unreadable one, keeps it running)."""
+    return connected is not False
+
+
+def mic_main(argv):
+    ap = argparse.ArgumentParser(prog="speakerguardd-session mic")
+    ap.add_argument("--card", required=True)
+    ap.add_argument("--chain", required=True)
+    ap.add_argument("--pipewire", default="pipewire")
+    args = ap.parse_args(argv)
+    # PipeWire starts this with its own signals blocked: unblock them, so a
+    # stop of PipeWire's unit ends this and the chain.
+    signal.pthread_sigmask(signal.SIG_SETMASK, set())
+    jack = MicJack(args.card)
+    chain = MicChain([args.pipewire, "-c", args.chain])
+
+    def stop(*_):
+        chain.stop()
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGHUP, stop)
+    if jack.fd is None:
+        log(f"mic: {args.card} has no readable \"{MIC_JACK}\": the microphone stays on")
+    last = object()
+    while True:
+        connected = jack.connected()
+        want = mic_want(connected)
+        if connected is not last:
+            if jack.fd is not None:
+                log(f"mic: {MIC_JACK} {'on' if connected else 'off' if connected is False else 'unreadable'}: "
+                    f"the microphone is {'on' if want else 'off'}")
+            last = connected
+        due = chain.step(want, time.monotonic())
+        timeout = MIC_POLL_S if jack.events else MIC_POLL_FALLBACK_S
+        if jack.fd is None:
+            timeout = MIC_POLL_S
+        if due is not None:
+            timeout = min(timeout, due)
+        # a chain that exits wakes the next poll at the latest
+        if chain.proc is not None:
+            timeout = min(timeout, 1.0)
+        try:
+            ready, _, _ = select.select([jack.fd] if jack.events else [], [], [], timeout)
+        except InterruptedError:
+            ready = []
+        if ready:
+            jack.drain()
+
+
 def machine(args):
     """The machine's card and channel counts: the self-check's machine
     description, the one the protect stage's graph was generated from
@@ -1214,6 +1469,8 @@ def machine(args):
 
 
 def main():
+    if sys.argv[1:2] == ["mic"]:
+        return mic_main(sys.argv[2:])
     ap = argparse.ArgumentParser()
     ap.add_argument("--machine", required=True)
     ap.add_argument("--selfcheck", default="/var/lib/speakerguardd/selfcheck.json")

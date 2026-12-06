@@ -2812,13 +2812,21 @@ class Microphone(Base):
         # the graph is the generator's, for the running card
         desc = dict(gen.mic_machine("j316"), dev=0)
         src = "the device tree of j316s"
-        self.assertEqual(self.mic_confs(), ["pipewire/sgv2-mic-j316.conf", "wireplumber/61-sgv2-mic-j316.conf"])
+        self.assertEqual(self.mic_confs(), ["chain/sgv2-mic-j316.chain.conf", "pipewire/sgv2-mic-j316.conf",
+                                            "wireplumber/61-sgv2-mic-j316.conf"])
+        chain = os.path.join(self.p.mic_graph, "chain", "sgv2-mic-j316.chain.conf")
         with open(os.path.join(self.p.mic_graph, "pipewire", "sgv2-mic-j316.conf")) as f:
-            self.assertEqual(f.read(), gen.mic_pipewire_conf(desc, src))
+            # its watcher is this package's session helper, running the
+            # chain file beside it
+            self.assertEqual(f.read(), gen.mic_pipewire_conf(desc, src, helper=os.path.join(HERE, "speakerguardd-session"),
+                                                             chain=chain))
+        with open(chain) as f:
+            self.assertEqual(f.read(), gen.mic_chain_conf(desc, src))
         with open(os.path.join(self.p.mic_graph, "wireplumber", "61-sgv2-mic-j316.conf")) as f:
             self.assertEqual(f.read(), gen.mic_wireplumber_conf(desc, src))
         st = prov.read_kv(self.p.mic_state)
         self.assertEqual((st["result"], st["uid"], st["sha256"]), ("pass", str(ME.pw_uid), bind["mic_sha256"]))
+        self.assertEqual(st["chain"], "sgv2-mic-j316.chain.conf")
 
     def test_the_speaker_steps_are_the_same_with_and_without_a_microphone(self):
         self.assertEqual(self.run_(), 0)
@@ -3094,6 +3102,23 @@ class Microphone(Base):
         prov.write_atomic(wp, text)
         self.assertEqual(g(), 0)
         self.assertEqual(len(self.links()), 3)
+        # the chain the PipeWire file's watcher runs is missing: neither
+        chain = os.path.join(self.p.mic_graph, "chain", "sgv2-mic-j316.chain.conf")
+        ctext = open(chain).read()
+        os.unlink(chain)
+        self.assertEqual(g(), 0)
+        self.assertEqual(self.links(), raw)
+        prov.write_atomic(chain, ctext)
+        self.assertEqual(g(), 0)
+        self.assertEqual(len(self.links()), 3)
+        # a state that names a chain elsewhere: neither
+        prov.write_atomic(self.p.mic_state, state.replace("chain=sgv2-mic-j316.chain.conf", "chain=../pipewire/sgv2-mic-j316.conf"))
+        self.assertEqual(prov.mic_ready(self.p, ME.pw_uid), {})
+        # a state from before the chain was its own file names none: the
+        # pair as before
+        prov.write_atomic(self.p.mic_state, state.replace("chain=sgv2-mic-j316.chain.conf\n", ""))
+        self.assertEqual(len(prov.mic_ready(self.p, ME.pw_uid)), 2)
+        prov.write_atomic(self.p.mic_state, state)
         # the published blob is not the checked one: neither
         prov.write_atomic(self.p.mic_published, b"another blob")
         self.assertEqual(g(), 0)
@@ -3117,7 +3142,7 @@ class Microphone(Base):
         digest = prov.graph_digest(self.p)
         self.assertEqual(prov.graph_pcms(self.p), [])
         prov.clear_graph(self.p)
-        self.assertEqual(len(self.mic_confs()), 2)
+        self.assertEqual(len(self.mic_confs()), 3)
         self.assertEqual(prov.read_kv(self.p.mic_state)["result"], "pass")
         self.ctl({"mic_refuses": True})
         self.assertEqual(self.run_(force=True), 0)
