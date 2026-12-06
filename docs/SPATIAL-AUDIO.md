@@ -68,9 +68,30 @@ SGV2 (speakerguardd#355). There is no second "(Spatial Audio)" sink:
   on the old separate sink (`sgv2.spatial.<m>`) is moved to
   `sgv2.voicing.<m>` in WirePlumber's state file by
   `speakerguardd-provision graph-user`, which runs before WirePlumber.
-- Stereo clients stay stereo into the 12-channel sink (PipeWire does not
-  upmix them), so FC..TRR are silent and the renderer passes FL and FR
-  through bit-exact.
+- Stereo clients stay stereo into the 12-channel sink with PipeWire's
+  default client configuration (no upmix), so FC..TRR are silent and the
+  renderer passes FL and FR through bit-exact. The remix happens in the
+  client stream's own converter, so a user who turns upmixing on for
+  clients (`channelmix.upmix-method = simple` or `psd`, `channelmix.lfe-cutoff`,
+  `channelmix.fc-cutoff` in `client.conf.d` or `pipewire-pulse.conf.d`)
+  fills FC, LFE and the surrounds from stereo, and the renderer then
+  renders that upmix spatially: different from the stereo voicing, as with
+  any surround source. `channelmix.upmix = false` on the sink cannot
+  prevent it (the sink's converter never sees the stereo program; measured
+  on PipeWire 1.6.7).
+- The sink's volume is one control (`voicing:volume`). PipeWire's
+  filter-chain sets it from the channel volumes in order, so the last
+  channel (TRR on the spatial sink, FR on the stereo one) wins. Desktop
+  sliders set every channel alike; a balance or fade that makes the
+  channels differ is not a balance here.
+- When the spatial blob goes bad during a session (removed by a later
+  provisioning run, or present but rejected by the renderer), the speaker
+  sink is silent until PipeWire restarts with the stereo variant (the next
+  login). The renderer is fail-closed silent; a check of its health port
+  that falls back at once is not there yet.
+- The session helper's stored volume (`voicing-<m>.json`) carries over
+  between the stereo and the 12-channel variant: mute kept, every channel at
+  the stored record's highest.
 
 ## Clean-room DSP and stereo parity
 

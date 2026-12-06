@@ -381,10 +381,39 @@ class VoicingVolume(unittest.TestCase):
     def test_a_bad_record_is_ignored(self):
         g, s = self.session()
         os.makedirs(os.path.dirname(s.volume_file))
-        for rec in ({"channelVolumes": [2.0, 2.0]}, {"channelVolumes": [0.1]}, {"channelVolumes": [0.1, 0.1], "mute": 1}, []):
+        for rec in ({"channelVolumes": [2.0, 2.0]}, {"channelVolumes": []}, {"channelVolumes": [0.1, -0.1]},
+                    {"channelVolumes": [0.1, True]}, {"channelVolumes": [0.1, 0.1], "mute": 1}, []):
             with open(s.volume_file, "w") as f:
                 sgs.json.dump(rec, f)
             self.assertIsNone(s.load_volume(2), rec)
+
+    def restore_across_widths(self, stored, mute, width):
+        """The volume a new `width`-channel sink gets from a record stored
+        by the other variant of the speaker sink (speakerguardd#355)."""
+        g, s = self.session()
+        os.makedirs(os.path.dirname(s.volume_file), exist_ok=True)
+        with open(s.volume_file, "w") as f:
+            sgs.json.dump({"channelVolumes": stored, "mute": mute}, f)
+        self.sink(g, [1.0] * width, control=1.0)
+        self.assertIsNone(s.keep_voicing_volume(g, 0.0))
+        self.assertEqual(s.keep_voicing_volume(g, 1.0), "restore")
+        return self.ran[-1][4]
+
+    def test_a_stereo_record_carries_to_the_spatial_sink_and_back(self):
+        twelve = ", ".join(["0.001"] * 12)
+        # muted and below the first-start volume: stays muted and low
+        self.assertEqual(self.restore_across_widths([0.001, 0.001], True, 12),
+                         f"{{ mute: true, channelVolumes: [ {twelve} ] }}")
+        # above the first-start volume: stays where it was
+        self.assertEqual(self.restore_across_widths([0.6, 0.6], False, 12),
+                         "{ mute: false, channelVolumes: [ " + ", ".join(["0.6"] * 12) + " ] }")
+        # 12 -> 2 (blob refused, downgrade): the highest channel, mute kept
+        self.assertEqual(self.restore_across_widths([0.2] * 11 + [0.3], True, 2),
+                         "{ mute: true, channelVolumes: [ 0.3, 0.3 ] }")
+        self.assertEqual(self.restore_across_widths([0.001] * 12, False, 2),
+                         "{ mute: false, channelVolumes: [ 0.001, 0.001 ] }")
+        for rec in self.ran:
+            self.assertNotIn(str(sgs.FIRST_START_VOLUME), rec[4])
 
     def test_user_changes_are_stored(self):
         g, s = self.session()
