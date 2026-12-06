@@ -1490,6 +1490,60 @@ class MicJackFollow(unittest.TestCase):
             jack.close()
         self.assertIsNone(jack.connected())
 
+    def test_a_card_that_goes_away_closes_the_control(self):
+        import errno
+        # end of file: the descriptor stays readable for ever, so drain closes it
+        r, w = os.pipe()
+        os.close(w)
+        jack = sgs.MicJack.__new__(sgs.MicJack)
+        jack.fd, jack.events, jack.id = r, True, ctl_id("Internal Mic Jack", numid=11)
+        jack.drain()
+        self.assertIsNone(jack.fd)
+        self.assertFalse(jack.events)
+        self.assertIsNone(jack.connected())
+        self.assertTrue(sgs.mic_want(jack.connected()))
+        # a read error (ENODEV after an unbind) closes it too
+        jack = sgs.MicJack.__new__(sgs.MicJack)
+        jack.fd, jack.events = os.open(os.devnull, os.O_RDONLY), True
+        orig = sgs.os.read
+        def gone(fd, n):
+            raise OSError(errno.ENODEV, "No such device")
+        sgs.os.read = gone
+        try:
+            jack.drain()
+        finally:
+            sgs.os.read = orig
+        self.assertIsNone(jack.fd)
+        self.assertFalse(jack.events)
+        # nothing queued (EAGAIN) keeps the control
+        r, w = os.pipe()
+        os.set_blocking(r, False)
+        jack = sgs.MicJack.__new__(sgs.MicJack)
+        jack.fd, jack.events = r, True
+        try:
+            jack.drain()
+            self.assertEqual(jack.fd, r)
+            self.assertTrue(jack.events)
+        finally:
+            jack.close()
+            os.close(w)
+
+    def test_an_unreadable_jack_after_unbind_closes_the_control(self):
+        import errno
+        jack = sgs.MicJack.__new__(sgs.MicJack)
+        jack.fd, jack.events = os.open(os.devnull, os.O_RDONLY), True
+        jack.id = ctl_id("Internal Mic Jack", numid=11)
+        orig = sgs.fcntl.ioctl
+        def gone(*a):
+            raise OSError(errno.ENODEV, "No such device")
+        sgs.fcntl.ioctl = gone
+        try:
+            self.assertIsNone(jack.connected())
+        finally:
+            sgs.fcntl.ioctl = orig
+        self.assertIsNone(jack.fd)
+        self.assertFalse(jack.events)
+
     def test_the_ioctl_sizes_are_the_kernels(self):
         # include/uapi/sound/asound.h on a 64-bit kernel
         self.assertEqual(sgs._ELEM_LIST, 0xC0505510)

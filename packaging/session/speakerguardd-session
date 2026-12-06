@@ -87,6 +87,7 @@ It reads the graph from `pw-dump --monitor` and makes or removes links with
 """
 import argparse
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -1281,17 +1282,36 @@ class MicJack:
         buf[0:64] = struct.pack(_ID_FMT, numid, iface, device, subdevice, name, index)
         try:
             fcntl.ioctl(self.fd, _ELEM_READ, buf)
-        except OSError:
+        except (BlockingIOError, InterruptedError):
+            return None
+        except OSError as e:
+            if e.errno in (errno.ENODEV, errno.EBADF, errno.ENXIO, errno.EIO):
+                self.lost(e)
             return None
         return struct.unpack_from("q", buf, 72)[0] != 0
 
     def drain(self):
+        """Reads the queued control events. A card that went away (end of
+        file or a read error) keeps the descriptor readable for ever, so
+        the control is closed: the loop then polls on its bounded timer and
+        the microphone stays on, as for a card without the jack."""
         while self.fd is not None:
             try:
-                if not os.read(self.fd, _EVENT_SIZE * 16):
-                    return
-            except OSError:
+                data = os.read(self.fd, _EVENT_SIZE * 16)
+            except (BlockingIOError, InterruptedError):
                 return
+            except OSError as e:
+                self.lost(e)
+                return
+            if not data:
+                self.lost("end of file")
+                return
+
+    def lost(self, why):
+        """Closes a control that can no longer be read, logging it once."""
+        if self.fd is not None:
+            log(f"mic: the control of {MIC_JACK} went away ({why}): the microphone stays on")
+        self.close()
 
     def close(self):
         if self.fd is not None:
