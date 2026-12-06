@@ -1216,6 +1216,22 @@ class Sleep(Base):
         self.assertEqual(spawned, [])
 
 
+class SpeakerIdRaw(unittest.TestCase):
+    """speaker_id_raw reads aurora,speaker-id, else the legacy asahi name
+    (LEGACY-ASAHI(2027-02-28))."""
+
+    def test_aurora_name_then_legacy(self):
+        with tempfile.TemporaryDirectory() as dt:
+            os.mkdir(os.path.join(dt, "chosen"))
+            self.assertEqual(prov.speaker_id_raw(dt), "-")
+            with open(os.path.join(dt, "chosen", "asahi,speaker-id"), "wb") as f:
+                f.write(b"\0\0\0\5")
+            self.assertEqual(prov.speaker_id_raw(dt), "00000005")
+            with open(os.path.join(dt, "chosen", "aurora,speaker-id"), "wb") as f:
+                f.write(b"\0\0\0\3")
+            self.assertEqual(prov.speaker_id_raw(dt), "00000003")
+
+
 class UserManager(unittest.TestCase):
     """refresh_session reaches the seat user's own manager on the user's bus,
     as that user, never through machined (which fails from a system unit)."""

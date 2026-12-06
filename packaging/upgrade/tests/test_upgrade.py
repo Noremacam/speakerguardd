@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-import base64, contextlib, hashlib, json, os, plistlib, struct, sys, unittest
+import base64, contextlib, hashlib, json, os, plistlib, struct, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -121,6 +121,20 @@ class SpeakerId(unittest.TestCase):
         finally:
             os.unlink(p)
         self.assertIsNone(collect.chosen_speaker_id(p))
+
+    def test_chosen_legacy_name(self):
+        # LEGACY-ASAHI(2027-02-28): aura before the rename writes only asahi,speaker-id.
+        with tempfile.TemporaryDirectory() as d:
+            new, old = os.path.join(d, "aurora,speaker-id"), os.path.join(d, "asahi,speaker-id")
+            self.assertIsNone(collect.chosen_speaker_id(new))
+            with open(old, "wb") as f:
+                f.write(struct.pack(">I", 5))
+            self.assertEqual(collect.chosen_speaker_id(new), 5)
+            with open(new, "wb") as f:
+                f.write(struct.pack(">I", 3))
+            self.assertEqual(collect.chosen_speaker_id(new), 3)
+            # Only the aurora name falls back.
+            self.assertIsNone(collect.chosen_speaker_id(os.path.join(d, "other")))
 
     def test_invalid_strap_is_no_speaker_id(self):
         # aura#121 publishes 65535 for an invalid strap read (macOS semantics):
