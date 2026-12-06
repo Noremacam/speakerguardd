@@ -35,7 +35,7 @@ import struct
 from . import adt_ro
 from .asahi_firmware import audio_tuning
 
-CHOSEN_SPID = "/proc/device-tree/chosen/asahi,speaker-id"
+CHOSEN_SPID = "/proc/device-tree/chosen/aurora,speaker-id"
 DT_SERIAL = "/proc/device-tree/serial-number"
 DT = "/proc/device-tree"
 INSTALLER_BUNDLES = ("/lib/firmware/vendor/apple/audio-tuning",
@@ -87,11 +87,21 @@ def valid_speaker_id(value):
 
 
 def chosen_speaker_id(path=CHOSEN_SPID):
-    """The speaker ID the boot chain read from the strap, or None."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read(16)
-    except OSError:
+    """The speaker ID the boot chain read from the strap, or None. A missing
+    aurora,speaker-id falls back to asahi,speaker-id beside it."""
+    paths = [path]
+    d, name = os.path.split(path)
+    if name == "aurora,speaker-id":
+        # LEGACY-ASAHI(2027-02-28): aura before the rename writes only asahi,speaker-id.
+        paths.append(os.path.join(d, "asahi,speaker-id"))
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                data = f.read(16)
+            break
+        except OSError:
+            continue
+    else:
         return None
     if len(data) != 4:
         return None
@@ -123,7 +133,7 @@ def speaker_id(identity, chosen=CHOSEN_SPID, dirs=INSTALLER_BUNDLES):
     """(speaker ID or None, known?, where from)."""
     v = chosen_speaker_id(chosen)
     if v is not None:
-        return v, True, "the boot chain (/chosen/asahi,speaker-id)"
+        return v, True, "the boot chain (/chosen speaker-id)"
     v, d = installer_speaker_id(identity, dirs)
     if v is not None:
         return v, True, f"this unit's installer bundle ({d})"

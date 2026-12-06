@@ -28,9 +28,10 @@
 //! exits 0 when there are no errors, 1 when there are, 2 on usage errors.
 //!
 //! The speaker ID is `--speaker-id`, else the manifest's, else the device
-//! tree's `/chosen/asahi,speaker-id`.  `compile` binds the blob to a board:
-//! `--board` (compiling for another Mac), else this Mac's device tree; the
-//! device tree's speaker ID is read only without `--board`.  `compile`
+//! tree's `/chosen/aurora,speaker-id` (or `asahi,speaker-id`).  `compile`
+//! binds the blob to a board: `--board` (compiling for another Mac), else
+//! this Mac's device tree; the device tree's speaker ID is read only without
+//! `--board`.  `compile`
 //! refuses an unverified source (`--tunings-root`) unless `--development`.
 //! The unit is this Mac's device tree's (`serial-number`), or with
 //! `--board` the `--unit-id` given (the bundle's own, to compile offline

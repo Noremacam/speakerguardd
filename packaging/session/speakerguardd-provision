@@ -379,11 +379,14 @@ def unit_id(dt=DT):
 
 def speaker_id_raw(dt=DT):
     """The loader's speaker ID property, as hex (or "-"): the compiler reads it."""
-    try:
-        with open(os.path.join(dt, "chosen", "asahi,speaker-id"), "rb") as f:
-            return f.read().hex() or "-"
-    except OSError:
-        return "-"
+    # LEGACY-ASAHI(2027-02-28): aura before the rename writes only asahi,speaker-id.
+    for name in ("aurora,speaker-id", "asahi,speaker-id"):
+        try:
+            with open(os.path.join(dt, "chosen", name), "rb") as f:
+                return f.read().hex() or "-"
+        except OSError:
+            continue
+    return "-"
 
 
 def machine_of(dt):
