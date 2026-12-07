@@ -3,6 +3,7 @@
 manual step, before the self-check and the supervisor start.
 
     speakerguardd-provision run      [--bundle SRC] [--force]   (root, speakerguardd-provision.service)
+    speakerguardd-provision mic      [--bundle SRC] [--force]   (root, speakerguardd-mic.service)
     speakerguardd-provision activate [--graph-unit UNIT]        (root, after the self-check passed)
     speakerguardd-provision deactivate [--graph-unit UNIT]      (root, v2 lets the speakers go in this boot)
     speakerguardd-provision seat     --unit UNIT                (root, when seat0 changes hands)
@@ -61,6 +62,11 @@ manual step, before the self-check and the supervisor start.
    (/var/lib/speakerguardd/mic.json: pass, absent or refused). Nothing of
    this changes the speakers' blob, records, configuration or this
    program's exit status.
+   The microphone needs no speaker qualification: on a Mac whose speakers
+   the gate still holds (speakerguardd-provision.service skipped), `mic`
+   (speakerguardd-mic.service, ordered after provisioning) takes the same
+   step on its own. Where `run` already took it in this boot, `mic` does
+   nothing.
 
 Any failure fails closed: the blob and the configuration are removed (so
 neither an older blob nor an older seat user can be used), the self-check
@@ -672,6 +678,25 @@ def cmd_run(args, p):
     return code
 
 
+def cmd_mic(args, p):
+    """`mic` (speakerguardd-mic.service): the built-in microphone step
+    (mic_step) on its own. The speaker gate skips provisioning, and with it
+    the microphone, until the speakers qualify; the microphone needs no
+    speaker qualification, so this unit has no gate. It runs after
+    provisioning: when `run` already took the step in this boot (its state
+    in /run), nothing is done; --force takes it again. Never touches the
+    speakers."""
+    if not args.force and read_kv(p.mic_state).get("result"):
+        log("microphone: provisioning already took this boot's microphone step")
+        return 0
+    try:
+        mic_step(args, p)
+    except Exception as e:  # noqa: BLE001 - logged; the speakers are never involved
+        log(f"microphone: internal error: {type(e).__name__}: {e}")
+        return 1
+    return 0
+
+
 def run_speakers(args, p):
     live = not p.root
     rec = {"version": VERSION, "result": "fail", "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "reasons": [],
@@ -997,8 +1022,9 @@ def mic_step(args, p):
         rec["reasons"] += mic_clear(p)
         rec["mic_sha256"] = "-"
         try:
-            if os.path.isdir(p.mic_graph):
-                write_atomic(p.mic_state, f"result={rec['result']}\n")
+            # Always, so `mic` sees that this boot's step was taken.
+            os.makedirs(p.mic_graph, mode=0o755, exist_ok=True)
+            write_atomic(p.mic_state, f"result={rec['result']}\n")
         except OSError as e:
             rec["reasons"].append(f"writing {p.mic_state}: {e}")
     try:
@@ -2019,7 +2045,7 @@ def cmd_status(args, p):
 
 def main():
     ap = argparse.ArgumentParser(prog="speakerguardd-provision")
-    ap.add_argument("cmd", choices=["run", "activate", "deactivate", "seat", "graph-user", "is-seat", "sleep", "wake", "status",
+    ap.add_argument("cmd", choices=["run", "mic", "activate", "deactivate", "seat", "graph-user", "is-seat", "sleep", "wake", "status",
                                     "session-stop", "session-start"])
     ap.add_argument("--bundle", help="the tuning source (default: the installer's bundle)")
     ap.add_argument("--force", action="store_true", help="compile even if the blob is bound")
@@ -2042,7 +2068,7 @@ def main():
     ap.add_argument("--card-wait", type=float, default=20.0)
     args = ap.parse_args()
     p = Paths(args.root)
-    return {"run": cmd_run, "activate": cmd_activate, "deactivate": cmd_deactivate, "seat": cmd_seat, "graph-user": cmd_graph_user,
+    return {"run": cmd_run, "mic": cmd_mic, "activate": cmd_activate, "deactivate": cmd_deactivate, "seat": cmd_seat, "graph-user": cmd_graph_user,
             "is-seat": cmd_is_seat, "sleep": cmd_sleep, "wake": cmd_wake, "status": cmd_status,
             "session-stop": cmd_session_stop, "session-start": cmd_session_start}[args.cmd](args, p)
 

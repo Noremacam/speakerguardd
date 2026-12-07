@@ -145,6 +145,12 @@ The blob is then published as `/run/speakerguardd/mic.bin`, where the plugin
 reads it (else `$SGV2_MIC_PARAMS`). The seat user's
 `speakerguardd-graph.service` links both files or neither.
 
+The microphone needs no speaker qualification. The speaker gate skips
+`speakerguardd-provision.service` on a Mac whose speakers it still holds, so
+`speakerguardd-mic.service` (no gate, after provisioning, before user
+sessions) runs `speakerguardd-provision mic`: the same step on its own. Where
+`run` already took it in this boot it does nothing.
+
 **With asahi-audio.** asahi-audio attaches its microphone filter to
 WirePlumber's own node for the array (`node.software-dsp.rules` matching
 `api.alsa.path = "hw:<card>,<n>"`, `hide-parent`). The WirePlumber file

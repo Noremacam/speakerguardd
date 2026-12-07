@@ -3172,6 +3172,63 @@ class Microphone(Base):
         self.assertEqual(self.run_(force=True), 0)
         self.assertEqual(prov.graph_digest(self.p), digest)
 
+    def mic_(self, **kw):
+        return prov.cmd_mic(self.args("mic", **kw), self.p)
+
+    def test_the_microphone_unit_takes_the_step_when_the_speaker_gate_skipped_provisioning(self):
+        # speakerguardd-provision.service skipped (speakers held): no run
+        self.assertEqual(self.mic_(), 0)
+        self.assertEqual(self.calls(), ["identify", "mic-compile"])
+        self.assertEqual(self.mic_record()["result"], "pass")
+        # nothing of the speakers' is written
+        for f in (self.p.params, self.p.bind, self.p.conf, self.p.report):
+            self.assertFalse(os.path.exists(f), f)
+        self.assertEqual(prov.cmd_graph_user(self.args("graph-user"), self.p), 0)
+        self.assertEqual(self.links(), ["sgv2-mic-j316.conf", "61-sgv2-mic-j316.conf"])
+
+    def test_the_microphone_unit_does_nothing_after_provisioning_took_the_step(self):
+        self.assertEqual(self.run_(), 0)
+        before = self.call_lines()
+        sha = prov.sha256_file(self.p.mic_published)
+        self.assertEqual(self.mic_(), 0)
+        self.assertEqual(self.call_lines(), before)
+        self.assertEqual(prov.sha256_file(self.p.mic_published), sha)
+        # --force takes it again
+        self.assertEqual(self.mic_(force=True), 0)
+        self.assertEqual(self.calls()[len(before):], ["identify", "mic-compile"])
+        self.assertEqual(self.mic_record()["result"], "pass")
+
+    def test_a_refusal_in_provisioning_is_this_boots_step_too(self):
+        self.ctl({"mic_refuses": True})
+        self.assertEqual(self.run_(), 0)
+        self.assertEqual(prov.read_kv(self.p.mic_state), {"result": "refused"})
+        before = self.call_lines()
+        self.assertEqual(self.mic_(), 0)
+        self.assertEqual(self.call_lines(), before)
+        self.assertNoMic("refused")
+
+    def test_an_internal_error_in_the_microphone_unit_fails_it_and_leaves_the_speakers(self):
+        def boom(*a, **kw):
+            raise RuntimeError("boom")
+        self.patch(prov, "mic_step", boom)
+        self.assertEqual(self.mic_(), 1)
+        for f in (self.p.params, self.p.bind, self.p.conf):
+            self.assertFalse(os.path.exists(f), f)
+
+    def test_the_microphone_unit_has_no_speaker_gate(self):
+        path = os.path.join(HERE, "..", "systemd", "speakerguardd-mic.service")
+        lines = [l.strip() for l in open(path) if l.strip() and not l.lstrip().startswith("#")]
+        self.assertFalse([l for l in lines if l.startswith("ExecCondition=")])
+        self.assertIn("ExecStart=/usr/libexec/speakerguardd/speakerguardd-provision mic", lines)
+        after = next(l for l in lines if l.startswith("After=")).split("=", 1)[1].split()
+        self.assertIn("speakerguardd-provision.service", after)
+        self.assertIn("Before=systemd-user-sessions.service", lines)
+        self.assertIn("WantedBy=multi-user.target", lines)
+        # the speaker units keep their gate
+        for u in ("speakerguardd-provision.service", "speakerguardd-selfcheck.service", "speakerguardd-seat.service"):
+            with open(os.path.join(HERE, "..", "systemd", u)) as fh:
+                self.assertIn("ExecCondition=/usr/libexec/speakerguardd/speakerguardd-gate prepare\n", fh.read())
+
     def test_the_constants_are_the_engines(self):
         import wiring
         crates = os.path.join(HERE, "..", "..", "crates")
